@@ -1,0 +1,45 @@
+# 小車程式：Raspberry Pi 安裝
+
+`car.py` 使用 Blinka 的 `board.I2C()`、PCA9685 PWM 驅動，以及 Adafruit 的直流馬達和舵機類別。`time`、`math` 是 Python 內建模組，不需另外安裝。Python 套件列在同資料夾的 `requirement.txt`。
+
+## 1. 安裝系統套件並啟用 I²C
+
+以下指令在 Raspberry Pi 上執行：
+
+```bash
+sudo apt update
+sudo apt install -y python3-venv python3-pip i2c-tools libgpiod-dev python3-libgpiod
+sudo raspi-config nonint do_i2c 0
+sudo reboot
+```
+
+重新開機後重新登入 RPi，確認 I²C 裝置和小車控制板：
+
+```bash
+ls /dev/i2c-1
+sudo i2cdetect -y 1
+```
+
+目前 `car.py` 使用 I²C 位址 `0x60`，因此掃描結果應出現 `60`。若沒有，先確認控制板供電、SDA/SCL 接線和實際位址；若板子的位址不同，需在建立 `IoTSimpleCar` 時傳入相應的 `address`。
+
+## 2. 安裝 Python 套件
+
+Raspberry Pi OS Bookworm 及更新版本應在虛擬環境內使用 `pip`。這裡將虛擬環境放在專案外，並讓它能讀取系統安裝的 GPIO 套件：
+
+```bash
+cd ~/Downloads/IoTfinalProject/car
+mkdir -p ~/venvs
+python3 -m venv --system-site-packages ~/venvs/iotfinalproject-car
+source ~/venvs/iotfinalproject-car/bin/activate
+python -m pip install -r requirement.txt
+```
+
+檢查匯入是否成功；這一步不會驅動馬達：
+
+```bash
+python -c "from board import I2C; from adafruit_pca9685 import PCA9685; from adafruit_motor.motor import DCMotor; from adafruit_motor.servo import Servo; print('imports OK')"
+```
+
+下次登入 RPi 時，先執行 `source ~/venvs/iotfinalproject-car/bin/activate`，再使用這個環境的 Python。`python car.py` 會移動舵機並讓馬達正反轉；執行前請先固定車體、讓車輪離地，並確認供電與接線。
+
+參考：[Raspberry Pi OS 的 Python 虛擬環境說明](https://www.raspberrypi.com/documentation/computers/os.html#use-python-on-a-raspberry-pi)、[Adafruit Blinka 安裝說明](https://learn.adafruit.com/circuitpython-on-raspberrypi-linux/installing-circuitpython-on-raspberry-pi)、[PCA9685 套件](https://docs.circuitpython.org/projects/pca9685/en/latest/)、[Motor 套件](https://docs.circuitpython.org/projects/motor/en/latest/)。
