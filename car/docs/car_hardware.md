@@ -67,6 +67,8 @@ car = IoTSimpleCar(version=5, motor_channel=4, servo_channel=7)
 
 `address=0x60` 與 `pwm_frequency=50.0` 由類別預設值提供。**只寫 `IoTSimpleCar(version=5)` 會改用預設的 M1 與 Servo 0，和目前接線不符。**
 
+新的 `navigation/actuators/drive.py` 沿用同一組 M4／Servo 7 通道、I²C 位址、頻率與輸出限制，供 `main.py` 呼叫。這份新驅動尚未在實車上驗證；本節的「已實測」仍指助教範例 `car.py` 與目前接線。
+
 - `set_servo(deg)` 預設將命令限制在 `-22`～`22`，再加上 `90°` 作為舵機目標角度；這不是已校準的實際前輪轉角。
 - `set_motor(speed)` 的預設 `speed_max=0.25`、`speed_min=0.09`、`speed_small=0.01`；例如 `0.5` 會被限制為 `0.25`。目前成功運作不需要提高這些限制。
 - 正負 throttle 對應的前進／後退方向仍需依實車測試記錄，不應只由線色推斷。

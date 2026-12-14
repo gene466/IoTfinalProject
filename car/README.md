@@ -4,6 +4,31 @@
 
 目前實車接線、已確認的通道，以及未來新增線路的紀錄方式，請見 [硬體與接線維護](docs/car_hardware.md)。
 
+## 程式架構
+
+```text
+car/
+├── car.py                       助教範例，保留供參考
+├── main.py                      小車應用程式入口
+└── navigation/                  移動與路線跟隨的協調層
+    ├── camera/                  未來的影像擷取與黑線偵測
+    └── actuators/               已實作的馬達與轉向舵機控制
+        └── drive.py
+```
+
+`navigation` 之後會接收 `camera` 偵測到的黑線位置，再呼叫 `actuators.DriveController` 控制車輛。相機擷取、黑線追蹤演算法，以及 MQTT／垃圾收集流程都尚未實作；`main.py` 目前只提供明確啟動的短時間硬體測試，直接執行 `python main.py` 只會顯示用法。
+
+`DriveController` 使用目前已實測的 M4（PCA9685 通道 13／12）與 Servo 7，沿用助教範例的 `0x60`、`50 Hz`、最大 throttle `0.25` 與轉向 `±22°`。應用程式使用 `with DriveController() as drive:`；離開區塊時會停止馬達並置中舵機。`set_throttle()` 回傳實際套用的 throttle，`set_steering()` 接受相對中心的角度並回傳舵機目標角度。正負 throttle 對應的前進方向仍需實車校準。
+
+將車輪架空並確認接線與供電後，可在已啟用的虛擬環境執行：
+
+```bash
+cd ~/Downloads/IoTfinalProject/car
+python main.py drive-check --throttle 0.1 --steering 0 --duration 1
+```
+
+這會讓馬達短暫運轉；`--duration` 上限為 5 秒。`python main.py drive-check --throttle 0 --steering 20 --duration 1` 可單獨檢查轉向。這個新入口尚未在實車上驗證；目前已實測成功的是 `car.py` 的原有接線設定。
+
 ## 1. 安裝系統套件並啟用 I²C
 
 以下指令在 Raspberry Pi 上執行：
