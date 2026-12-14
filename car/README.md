@@ -2,6 +2,8 @@
 
 `car.py` 使用 Blinka 的 `board.I2C()`、PCA9685 PWM 驅動，以及 Adafruit 的直流馬達和舵機類別。`time`、`math` 是 Python 內建模組，不需另外安裝。Python 套件列在同資料夾的 `requirement.txt`。
 
+目前實車接線、已確認的通道，以及未來新增線路的紀錄方式，請見 [硬體與接線維護](docs/car_hardware.md)。
+
 ## 1. 安裝系統套件並啟用 I²C
 
 以下指令在 Raspberry Pi 上執行：
