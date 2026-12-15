@@ -1,6 +1,6 @@
 # 相機拍照測試
 
-此目錄目前提供 Raspberry Pi Camera Module v2.1（CSI、IMX219）的單張拍照測試。黑線偵測與連續影像處理尚未實作。
+此目錄提供 Raspberry Pi Camera Module v2.1（CSI、IMX219）的單張拍照測試、連續取像，以及儲存照片的離線黑線偵測。離線偵測不控制馬達；即時循跡尚未實作。
 
 在 RPi 上執行：
 
@@ -13,4 +13,4 @@ python navigation/camera/test_camera.py
 
 若程式回報找不到 `rpicam-still`，請先在 RPi 確認相機工具已安裝；若拍照指令失敗，可用 `rpicam-hello --list-cameras` 檢查相機是否被辨識。此測試只驗證拍照與儲存，不會控制馬達或舵機。
 
-要測試 Picamera2 連續取像或按情境採集資料集，請見 [Phase 1 相機取像與資料集](../../docs/line_following.md)。
+要測試 Picamera2 連續取像、採集資料集或執行離線黑線偵測，請見 [黑線循跡取像與離線辨識](../../docs/line_following.md)。

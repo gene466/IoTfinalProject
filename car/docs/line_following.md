@@ -1,8 +1,8 @@
-# 黑線循跡：Phase 1 相機取像與資料集
+# 黑線循跡：相機取像、資料集與離線辨識
 
-目前先建立低解析度連續取像與影像採集工具。這個階段**不會控制馬達或舵機**；黑線辨識和閉迴路控制會在取得實際賽道影像後再做。`320×240`、`15 FPS` 是測試起點，不是本車已驗證的最佳設定。
+目前已建立低解析度連續取像、影像採集及離線黑線偵測工具。這些工具**不會控制馬達或舵機**；即時辨識與閉迴路控制尚未實作。`320×240`、`15 FPS` 是測試起點，不是本車已驗證的最佳設定。
 
-## 已確認的環境（2026-12-14）
+## 已確認的環境與資料（截至 2026-12-16）
 
 | 項目 | RPi 上查到的狀態 |
 | --- | --- |
@@ -11,15 +11,15 @@
 | 相機 | Camera Module v2.1（IMX219），`rpicam-hello --list-cameras` 可辨識，單張 JPG 已由使用者實測成功 |
 | 相機軟體 | rpicam-apps 1.15.0、libcamera 0.8.0+rpt20261104、`python3-picamera2` 0.3.39 |
 | 影像套件 | `python3-numpy` 2.2.4，現有虛擬環境可匯入 Picamera2、NumPy、libcamera；OpenCV（`cv2`）目前未安裝 |
-| 賽道 | 相機已固定，但尚無黑線賽道，故尚未採集或驗證黑線樣本 |
+| 賽道 | 2026-12-16 已用紙上直線採集新視角的置中、偏左、偏右與失線照片；仍沒有彎道或不同光照樣本 |
 
-Picamera2、NumPy 與 libcamera 由 Raspberry Pi OS 的 APT 套件提供；現有虛擬環境使用 `--system-site-packages`，可直接匯入。Phase 1 不需要 OpenCV；離線黑線辨識開始前再安裝 `python3-opencv` 並檢查 `import cv2`。不要用 `pip` 混裝另一份 libcamera binding。
+Picamera2、NumPy 與 libcamera 由 Raspberry Pi OS 的 APT 套件提供；現有虛擬環境使用 `--system-site-packages`，可直接匯入。取像與採集不需要 OpenCV；在 RPi 執行離線辨識前，安裝 `python3-opencv` 並檢查 `import cv2`。不要用 `pip` 混裝另一份 libcamera binding。
 
 ## 目前取像實測
 
 2026-12-14 在 RPi 上以 `320×240`、目標 `15 FPS`、`RGB888`、`queue=False`，暖機 1 秒後連續取得 60 張影格；沒有保存、檢視或傳出畫面，也沒有控制馬達。觀察到陣列形狀 `(240, 320, 3)`、接收速率約 `14.99 FPS`、影格間隔中位數 `66.7 ms`、最大 `67.8 ms`，60 張皆有 `SensorTimestamp`。這是**一次短時間取像測量**，不代表加上影像辨識後仍能維持相同速度，也不是長時間穩定性測試。
 
-另以同一取像模組在 RPi 的暫存目錄保存一張 JPG（約 13 KB），確認 Picamera2 的 `request.save()` 可用；暫存照片已在測試結束時移除。實際賽道尚未備妥，因此沒有採集黑線資料集或驗證畫面左右與色彩通道。
+另以同一取像模組在 RPi 的暫存目錄保存一張 JPG（約 13 KB），確認 Picamera2 的 `request.save()` 可用；暫存照片已在測試結束時移除。之後使用者已在紙上畫直線並採集照片；畫面左右與色彩通道的實體方向仍需校準。
 
 ## 連續取像檢查
 
@@ -37,7 +37,7 @@ python -m navigation.camera.tools.check_camera --frames 60 --width 320 --height 
 
 ## 採集賽道影像
 
-有實際賽道後，先固定相機並記錄相機離地高度、俯仰角、黑線寬度、地面材質與照明。每個情境採一組影像，例如：
+相機固定後，記錄相機離地高度、俯仰角、黑線寬度、地面材質與照明。每個情境採一組影像，例如：
 
 ```bash
 cd ~/Downloads/IoTfinalProject/car
@@ -56,6 +56,26 @@ python -m navigation.camera.tools.capture_dataset --scenario no_line --count 10
 
 資料集目錄已排除版本控制。這是**採樣工具**，每張圖會編碼並寫入磁碟，不應拿其速度代表未來即時循跡效能。可依賽道情況繼續採集中央、偏左、偏右、左右彎、陰影、失線與雜物等情境。
 
+2026-12-16 使用者將相機往下調後，尺子測試顯示畫面下緣約能看到前輪前方 16 公分的地面。新角度已有各一張乾淨的 `centered_after_tilt`、`left_after_tilt`、`right_after_tilt`、`no_line_after_tilt`；較早的 `center_after_tilt` 照片內有尺子緊貼黑線，僅當干擾案例使用。新視角的偏左線在畫面左側出框，近處已看不到線。
+
+## 離線黑線辨識（Phase 2 起點）
+
+在 RPi 更新到包含 `navigation/camera/line_detector.py` 的程式後，安裝 Debian 的 [python3-opencv](https://packages.debian.org/trixie/python3-opencv)，並在原本的虛擬環境執行：
+
+```bash
+sudo apt install python3-opencv
+cd ~/Downloads/IoTfinalProject/car
+source ~/venvs/iotfinalproject-car/bin/activate
+python -c "import cv2; print(cv2.__version__)"
+python -m navigation.camera.tools.inspect_line --input data/raw_images
+```
+
+工具會讀取資料集中的 JPG，將帶有 ROI、影像中心、偵測框與偏移量的 overlay 寫到 `data/line_debug/`，逐張結果寫到 `data/line_debug/results.jsonl`。該目錄已排除版本控制。`--input` 也可指定單張 JPG；`--roi-top 0.45` 可調整偵測區域的上邊界，數值為影像高度比例。
+
+目前偵測器以影像下方 ROI 的灰階亮度、Otsu 閾值與背景對比上限產生黑色遮罩，再選取狹長且連續的候選區域。`offset` 以畫面中心為 0，負值表示線在**影像左側**，正值表示線在**影像右側**。`found` 只表示影像中找到候選線；`near_visible=false` 或 `reason=line_exits_side` 表示它已從側邊離開畫面，近處無線可用，未來控制流程不得直接把這個位置當成安全的循跡命令。沒有候選線或多個相近候選線時會回報失敗原因。
+
+目前在本機用兩個角度的實拍照片做初步檢查：新角度的置中與偏右回報正確方向；偏左回報 `line_exits_side` 與負偏移；失線照片回報 `no_candidate`。這些照片數量太少，不能計算可靠辨識率，也沒有驗證 RPi 上的辨識速度。接下來應增加不同位置、亮度、線寬及干擾樣本，留出未參與調參的影像，並檢查 overlay 是否符合人工判讀。
+
 ## 首次採樣後要核對
 
 1. 在實際賽道上檢查黑線是否同時出現在畫面近端與較遠處，並記錄車體是否遮擋。
@@ -63,4 +83,4 @@ python -m navigation.camera.tools.capture_dataset --scenario no_line --count 10
 3. 檢查儲存 JPG 的方向、裁切與原始影格尺寸是否符合預期。
 4. 記錄實際取得的 FPS、影格間隔、曝光及不同照明下的畫面；必要時比較解析度與安裝角度。
 
-目前尚無賽道影像，因此不能宣稱黑線辨識率、控制週期或跟線能力已通過驗收。下一階段應先用採集資料做**離線**黑線偵測，再考慮把辨識結果接到移動控制。
+目前只有少量直線樣本，不能宣稱黑線辨識率、控制週期或跟線能力已通過驗收。離線辨識與影像方向校準完成後，再進行即時效能測試，最後才接上移動控制。
