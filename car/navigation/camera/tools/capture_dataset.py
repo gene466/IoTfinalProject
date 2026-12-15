@@ -11,7 +11,7 @@ from time import sleep
 from navigation.camera.capture import CameraCapture
 
 
-DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parents[1] / "data" / "raw_images"
+DEFAULT_OUTPUT_DIR = Path(__file__).resolve().parents[3] / "data" / "raw_images"
 
 
 def main() -> int:

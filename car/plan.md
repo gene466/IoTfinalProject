@@ -11,7 +11,7 @@
 | 車輛硬體 | Raspberry Pi 3 Model B；PCA9685 `0x60`、50 Hz；M4 後輪馬達與 Servo 7 MG996R 已由助教範例實測可動 | 新的 `DriveController` 尚未在實車驗證；前進與左右轉向的命令符號未校準 |
 | 相機 | Camera Module v2.1（IMX219）固定在車上；單張 JPG 清晰可用 | 實際黑線賽道尚未備妥，未確認相機視野、影像左右方向與色彩通道 |
 | 連續取像 | Picamera2 可用；在 RPi 上以 `320×240`、目標 15 FPS 取得 60 張影格，接收速率約 14.99 FPS | 尚未加入黑線辨識；未做長時間及不同光照測試 |
-| 開發工具 | `navigation/camera/capture.py`、`tools/check_camera.py`、`tools/capture_dataset.py` 已建立 | 真實賽道資料集尚未採集；OpenCV 尚未安裝 |
+| 開發工具 | `navigation/camera/capture.py`、`navigation/camera/tools/check_camera.py`、`navigation/camera/tools/capture_dataset.py` 已建立 | 真實賽道資料集尚未採集；OpenCV 尚未安裝 |
 
 詳細硬體接線見 [硬體文件](docs/car_hardware.md)，Phase 1 工具與環境紀錄見 [相機取像文件](docs/line_following.md)。`car.py` 保留作助教範例；正式應用入口是 `main.py`，目前只提供明確啟動的 `drive-check`。
 
@@ -29,8 +29,8 @@
 ### Phase 1：現在要做的事
 
 1. 準備實際黑線賽道，記錄線寬、背景顏色／材質、照明，以及相機離地高度與俯仰角。相機位置固定後再採集樣本。
-2. 在 RPi 的現有虛擬環境執行 `python -m tools.check_camera --frames 60`，確認取像仍正常；這個工具不存圖、不控制車輛。
-3. 用 `python -m tools.capture_dataset --scenario centered --count 10` 等指令分情境採集：中央、偏左、偏右、左右彎、陰影、完全失線與干擾物；交叉口只有在賽道存在時才採。原始照片與 metadata 預設存於 `data/raw_images/`，不納入版本控制。
+2. 在 RPi 的現有虛擬環境執行 `python -m navigation.camera.tools.check_camera --frames 60`，確認取像仍正常；這個工具不存圖、不控制車輛。
+3. 用 `python -m navigation.camera.tools.capture_dataset --scenario centered --count 10` 等指令分情境採集：中央、偏左、偏右、左右彎、陰影、完全失線與干擾物；交叉口只有在賽道存在時才採。原始照片與 metadata 預設存於 `data/raw_images/`，不納入版本控制。
 4. 以左右標記和顏色標記核對畫面是否鏡像及 NumPy 通道排列；確認近端與前方黑線是否同時落在畫面內。
 
 **Phase 1 尚未完成：** 現在沒有賽道，不能宣稱已取得可用的黑線資料集。採樣命令、檔案格式與環境細節見 [Phase 1 文件](docs/line_following.md)。
@@ -63,6 +63,6 @@
 | `navigation/actuators/drive.py` | 已有：M4 馬達與 Servo 7 舵機輸出；不決定路線 |
 | `navigation/controller.py`、`navigation/navigator.py`、`navigation/safety.py` | 待做：控制量計算、流程協調、影格與命令期限；只有校準後才接硬體 |
 | `main.py` | 已有短時間 `drive-check`；將來負責初始化、串接與清理，避免塞入大量影像演算法 |
-| `tools/` | 已有相機檢查與資料集採集；後續加入離線重播、效能量測與校準工具 |
+| `navigation/camera/tools/` | 已有相機檢查與資料集採集；後續可加入相機效能量測與影像離線重播工具 |
 
 下一個實作任務是：**取得帶人工標記的實際賽道影像後，建立並離線驗證 `line_detector.py`**。在此之前維持車輛靜止，不把尚未驗證的影像結果直接用來驅動馬達。

@@ -12,9 +12,9 @@ car/
 ├── main.py                      小車應用程式入口
 ├── navigation/                  移動與路線跟隨的協調層
 │   ├── camera/                  單張拍照、連續取像；未來加入黑線偵測
+│   │   └── tools/              取像檢查與資料集採集
 │   └── actuators/               已實作的馬達與轉向舵機控制
 │       └── drive.py
-├── tools/                       連續取像檢查與資料集採集
 └── data/raw_images/             採集的影像資料，預設不納入版本控制
 ```
 

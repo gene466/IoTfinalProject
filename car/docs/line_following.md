@@ -28,7 +28,7 @@ Picamera2、NumPy 與 libcamera 由 Raspberry Pi OS 的 APT 套件提供；現�
 ```bash
 cd ~/Downloads/IoTfinalProject/car
 source ~/venvs/iotfinalproject-car/bin/activate
-python -m tools.check_camera --frames 60 --width 320 --height 240 --fps 15
+python -m navigation.camera.tools.check_camera --frames 60 --width 320 --height 240 --fps 15
 ```
 
 工具會顯示實際影像尺寸、NumPy 陣列形狀、取得影格的平均 FPS、影格間隔與部分 metadata。這些是**取像迴圈測量值**，不是整體循跡控制的 FPS 或延遲保證。若要改解析度或目標幀率，可調整命令列參數；需在實機比較結果。
@@ -42,10 +42,10 @@ python -m tools.check_camera --frames 60 --width 320 --height 240 --fps 15
 ```bash
 cd ~/Downloads/IoTfinalProject/car
 source ~/venvs/iotfinalproject-car/bin/activate
-python -m tools.capture_dataset --scenario centered --count 10 --width 320 --height 240 --fps 15 --interval 0.5
-python -m tools.capture_dataset --scenario left --count 10
-python -m tools.capture_dataset --scenario right --count 10
-python -m tools.capture_dataset --scenario no_line --count 10
+python -m navigation.camera.tools.capture_dataset --scenario centered --count 10 --width 320 --height 240 --fps 15 --interval 0.5
+python -m navigation.camera.tools.capture_dataset --scenario left --count 10
+python -m navigation.camera.tools.capture_dataset --scenario right --count 10
+python -m navigation.camera.tools.capture_dataset --scenario no_line --count 10
 ```
 
 `--scenario` 可使用英數字、`-`、`_`；`--output-dir` 可指定其他輸出目錄。預設每組資料儲存在 `car/data/raw_images/<scenario>_<時間戳>/`：
