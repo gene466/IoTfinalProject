@@ -12,3 +12,5 @@ python navigation/camera/test_camera.py
 程式會使用 RPi 上的 `rpicam-still`，等待 2 秒讓相機調整曝光，然後將 JPG 存在**此目錄**，檔名格式為 `image_YYYYMMDD_HHMMSS_ffffff.jpg`。使用 `--nopreview`，因此透過 SSH 執行也不需要圖形桌面。可用 `ls -lh navigation/camera/image_*.jpg` 確認檔案。拍攝照片已由同目錄的 `.gitignore` 排除，避免誤加入版本控制。
 
 若程式回報找不到 `rpicam-still`，請先在 RPi 確認相機工具已安裝；若拍照指令失敗，可用 `rpicam-hello --list-cameras` 檢查相機是否被辨識。此測試只驗證拍照與儲存，不會控制馬達或舵機。
+
+要測試 Picamera2 連續取像或按情境採集資料集，請見 [Phase 1 相機取像與資料集](../../docs/line_following.md)。

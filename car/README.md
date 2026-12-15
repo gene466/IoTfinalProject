@@ -10,13 +10,17 @@
 car/
 ├── car.py                       助教範例，保留供參考
 ├── main.py                      小車應用程式入口
-└── navigation/                  移動與路線跟隨的協調層
-    ├── camera/                  單張拍照測試；未來加入黑線偵測
-    └── actuators/               已實作的馬達與轉向舵機控制
-        └── drive.py
+├── navigation/                  移動與路線跟隨的協調層
+│   ├── camera/                  單張拍照、連續取像；未來加入黑線偵測
+│   └── actuators/               已實作的馬達與轉向舵機控制
+│       └── drive.py
+├── tools/                       連續取像檢查與資料集採集
+└── data/raw_images/             採集的影像資料，預設不納入版本控制
 ```
 
-`navigation` 之後會接收 `camera` 偵測到的黑線位置，再呼叫 `actuators.DriveController` 控制車輛。[相機拍照測試](navigation/camera/README.md)已可單獨執行；黑線偵測、連續影像處理與 MQTT／垃圾收集流程都尚未實作。`main.py` 目前只提供明確啟動的短時間硬體測試，直接執行 `python main.py` 只會顯示用法。
+`navigation` 之後會接收 `camera` 偵測到的黑線位置，再呼叫 `actuators.DriveController` 控制車輛。[相機拍照測試](navigation/camera/README.md)與 [Phase 1 連續取像及資料集工具](docs/line_following.md)已分開提供；黑線偵測、閉迴路控制與 MQTT／垃圾收集流程都尚未實作。`main.py` 目前只提供明確啟動的短時間硬體測試，直接執行 `python main.py` 只會顯示用法。
+
+Phase 1 連續取像使用 Raspberry Pi OS 的 `python3-picamera2` 和 `python3-numpy` APT 套件，並透過下方的 `--system-site-packages` 虛擬環境匯入；目前不需在 `requirement.txt` 加入另一份相機套件。若是全新 RPi 且缺少這些套件，可先執行 `sudo apt install python3-picamera2 python3-numpy`。取像與採集指令見 [黑線循跡 Phase 1 文件](docs/line_following.md)。
 
 `DriveController` 使用目前已實測的 M4（PCA9685 通道 13／12）與 Servo 7，沿用助教範例的 `0x60`、`50 Hz`、最大 throttle `0.25` 與轉向 `±22°`。應用程式使用 `with DriveController() as drive:`；離開區塊時會停止馬達並置中舵機。`set_throttle()` 回傳實際套用的 throttle，`set_steering()` 接受相對中心的角度並回傳舵機目標角度。正負 throttle 對應的前進方向仍需實車校準。
 
