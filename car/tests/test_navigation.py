@@ -1,0 +1,126 @@
+"""Check steering direction and stop behavior without Raspberry Pi hardware."""
+
+from types import SimpleNamespace
+import unittest
+from time import monotonic_ns, sleep
+
+from navigation.controller import SteeringController
+from navigation.navigator import follow_line
+from navigation.safety import DriveWatchdog
+
+
+class FakeCamera:
+    def __init__(self) -> None:
+        self.frames = 0
+
+    def capture_frame(self):
+        self.frames += 1
+        return SimpleNamespace(frame_id=self.frames, image=None,
+                               received_at_ns=monotonic_ns())
+
+
+class FakeDetector:
+    def __init__(self, *detections) -> None:
+        self.detections = list(detections)
+
+    def detect(self, _image):
+        return self.detections.pop(0)
+
+
+class FakeDrive:
+    def __init__(self) -> None:
+        self.commands = []
+        self.stops = 0
+
+    def command(self, throttle, steering) -> None:
+        self.commands.append((throttle, steering))
+
+    def stop(self) -> None:
+        self.stops += 1
+
+
+class FakeHardwareDrive:
+    def __init__(self) -> None:
+        self.throttle = 0.0
+        self.steering = 0.0
+
+    def set_steering(self, value) -> None:
+        self.steering = value
+
+    def set_throttle(self, value) -> None:
+        self.throttle = value
+
+    def stop(self) -> None:
+        self.throttle = 0.0
+
+
+def detection(found=True, near_visible=True, offset=0.0, reason="line"):
+    return SimpleNamespace(found=found, near_visible=near_visible,
+                           offset=offset, reason=reason)
+
+
+class NavigationTests(unittest.TestCase):
+    def test_steering_sign_and_limit(self) -> None:
+        controller = SteeringController(kp=60, smoothing=1)
+        self.assertEqual(controller.update(1), 22)
+        self.assertEqual(controller.update(-1), -22)
+        self.assertEqual(controller.update(0), 0)
+
+    def test_line_loss_stops_after_one_valid_frame(self) -> None:
+        drive = FakeDrive()
+        result = follow_line(FakeCamera(),
+                             FakeDetector(detection(offset=0.5),
+                                          detection(False, False, None, "no_candidate")),
+                             SteeringController(), 3, 0.1, drive=drive, report=lambda _: None)
+        self.assertEqual(result.reason, "no_candidate")
+        self.assertEqual(len(drive.commands), 1)
+        self.assertGreater(drive.commands[0][1], 0)
+        self.assertGreaterEqual(drive.stops, 1)
+
+    def test_side_exit_stops_before_command(self) -> None:
+        drive = FakeDrive()
+        result = follow_line(FakeCamera(),
+                             FakeDetector(detection(True, False, -0.9, "line_exits_side")),
+                             SteeringController(), 3, 0.1, drive=drive, report=lambda _: None)
+        self.assertEqual(result.reason, "line_exits_side")
+        self.assertEqual(drive.commands, [])
+        self.assertGreaterEqual(drive.stops, 1)
+
+    def test_old_frame_stops_before_command(self) -> None:
+        class OldCamera(FakeCamera):
+            def capture_frame(self):
+                frame = super().capture_frame()
+                frame.received_at_ns -= 1_000_000_000
+                return frame
+
+        drive = FakeDrive()
+        result = follow_line(OldCamera(), FakeDetector(detection()), SteeringController(),
+                             3, 0.1, drive=drive, report=lambda _: None)
+        self.assertEqual(result.reason, "stale_frame")
+        self.assertEqual(drive.commands, [])
+        self.assertGreaterEqual(drive.stops, 1)
+
+    def test_camera_exception_still_stops(self) -> None:
+        class BrokenCamera:
+            def capture_frame(self):
+                raise RuntimeError("camera failed")
+
+        drive = FakeDrive()
+        with self.assertRaisesRegex(RuntimeError, "camera failed"):
+            follow_line(BrokenCamera(), FakeDetector(), SteeringController(),
+                        3, 0.1, drive=drive, report=lambda _: None)
+        self.assertGreaterEqual(drive.stops, 1)
+
+    def test_watchdog_stops_when_updates_pause(self) -> None:
+        hardware = FakeHardwareDrive()
+        with DriveWatchdog(hardware, timeout=0.04) as guarded:
+            guarded.command(0.1, 4)
+            sleep(0.12)
+            self.assertTrue(guarded.tripped)
+            self.assertEqual(hardware.throttle, 0)
+            with self.assertRaises(RuntimeError):
+                guarded.command(0.1, 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

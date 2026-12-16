@@ -16,7 +16,7 @@ class DetectorConfig:
     roi_top: float = 0.45
     max_dark_ratio: float = 0.65
     min_height_ratio: float = 0.45
-    max_width_ratio: float = 0.18
+    max_mean_width_ratio: float = 0.06
     bottom_gap_ratio: float = 0.12
     max_side_gap_ratio: float = 0.50
     min_area: int = 25
@@ -27,7 +27,7 @@ class DetectorConfig:
             "roi_top",
             "max_dark_ratio",
             "min_height_ratio",
-            "max_width_ratio",
+            "max_mean_width_ratio",
             "bottom_gap_ratio",
             "max_side_gap_ratio",
             "ambiguity_ratio",
@@ -90,7 +90,7 @@ class LineDetector:
             if (
                 area < self.config.min_area
                 or box_height < roi_height * self.config.min_height_ratio
-                or box_width > width * self.config.max_width_ratio
+                or area / box_height > width * self.config.max_mean_width_ratio
                 or not acceptable_gap
             ):
                 continue

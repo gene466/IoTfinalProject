@@ -37,6 +37,16 @@ class LineDetectorTests(unittest.TestCase):
         self.assertEqual(result.reason, "line_exits_side")
         self.assertLess(result.offset, -0.8)
 
+    def test_curved_line_can_span_a_wide_box(self) -> None:
+        image = self.image.copy()
+        points = np.array([(80, 108), (100, 150), (135, 195), (160, 239)],
+                          dtype=np.int32)
+        cv2.polylines(image, [points], False, (25, 25, 25), 4)
+        result = self.detector.detect(image)
+        self.assertTrue(result.found)
+        self.assertTrue(result.near_visible)
+        self.assertAlmostEqual(result.offset, 0, delta=0.15)
+
     def test_blank_and_broad_dark_edge_are_rejected(self) -> None:
         blank = self.detector.detect(self.image)
         self.assertFalse(blank.found)

@@ -1,14 +1,34 @@
-"""Entry point for the car application.
-
-Line following will be added after the camera pipeline is calibrated.
-The explicit drive-check command exercises the working actuator wiring.
-"""
+"""Entry point for short manual drive checks and camera-guided line following."""
 
 import argparse
 from math import isfinite
 from time import sleep
 
 from navigation.actuators import DriveController
+
+
+def follow_line_command(args) -> int:
+    # Keep camera and OpenCV imports out of drive-check.
+    from navigation.camera.capture import CameraCapture
+    from navigation.camera.line_detector import LineDetector
+    from navigation.controller import SteeringController
+    from navigation.navigator import follow_line
+    from navigation.safety import DriveWatchdog
+
+    controller = SteeringController(kp=args.kp)
+    detector = LineDetector()
+    with CameraCapture() as camera:
+        if args.drive:
+            with DriveController() as drive:
+                with DriveWatchdog(drive) as guarded_drive:
+                    result = follow_line(camera, detector, controller, args.duration,
+                                         args.throttle, drive=guarded_drive)
+        else:
+            result = follow_line(camera, detector, controller, args.duration,
+                                 args.throttle)
+    print(f"Follow-line ended: {result.reason}; {result.frames} frames, "
+          f"{result.elapsed_seconds:.2f} s")
+    return 0 if result.reason == "duration_complete" else 1
 
 
 def main() -> int:
@@ -20,11 +40,33 @@ def main() -> int:
     drive_check.add_argument("--throttle", type=float, default=0.0)
     drive_check.add_argument("--steering", type=float, default=0.0, help="degrees from center")
     drive_check.add_argument("--duration", type=float, default=1.0, help="seconds, at most 5")
+    follow = commands.add_parser(
+        "follow-line", help="briefly follow a visible black line; camera-only unless --drive"
+    )
+    follow.add_argument("--drive", action="store_true", help="enable motor and steering")
+    follow.add_argument("--duration", type=float, default=3.0, help="seconds, at most 10")
+    follow.add_argument("--throttle", type=float, default=0.10,
+                        help="forward throttle when --drive is set, 0.09 to 0.15")
+    follow.add_argument("--kp", type=float, default=18.0,
+                        help="steering degrees per unit line offset")
     args = parser.parse_args()
 
     if args.command is None:
         parser.print_help()
         return 0
+
+    if args.command == "follow-line":
+        if not isfinite(args.duration) or not 0 < args.duration <= 10:
+            parser.error("--duration must be greater than 0 and at most 10 seconds")
+        if not isfinite(args.throttle) or not 0.09 <= args.throttle <= 0.15:
+            parser.error("--throttle must be between 0.09 and 0.15")
+        if not isfinite(args.kp) or not 0 < args.kp <= 60:
+            parser.error("--kp must be greater than 0 and at most 60")
+        try:
+            return follow_line_command(args)
+        except KeyboardInterrupt:
+            print("\nFollow-line interrupted; motor stopped.")
+            return 130
 
     if not isfinite(args.duration) or not 0 < args.duration <= 5:
         parser.error("--duration must be greater than 0 and at most 5 seconds")

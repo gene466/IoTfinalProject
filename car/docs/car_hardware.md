@@ -1,6 +1,6 @@
 # 小車硬體與接線維護
 
-最後更新：2026-12-14。本文以目前已成功運作的實車接線為準。**「已實測」**表示使用者確認元件可動作；**「程式映射」**只表示目前 `car.py` 的通道設定，不能當成尚未使用端口的硬體驗證。改接線或新增元件時，請同步更新下方的接線表、電源紀錄與變更紀錄。
+最後更新：2026-12-16。本文以目前已成功運作的實車接線為準。**「已實測」**表示使用者確認元件可動作；**「程式映射」**只表示目前 `car.py` 的通道設定，不能當成尚未使用端口的硬體驗證。改接線或新增元件時，請同步更新下方的接線表、電源紀錄與變更紀錄。
 
 ## 目前硬體
 
@@ -20,8 +20,8 @@
 | --- | --- | --- | --- |
 | RPi ↔ 控制板 | 控制板接 Raspberry Pi GPIO 排針，以 I²C 通訊 | PCA9685 `address=0x60` | `0x60` 可掃描，已實測 |
 | 電池 → 控制板 | 電池接 `6–12V Motor` DC Jack | 無 | 顯示約 `7.74 V`；舵機供電路徑尚未確認 |
-| 控制板 → 後輪馬達 | 馬達紅／黑兩線接藍色螺絲接線柱 `M4` | `motor_channel=4`；PCA9685 IN1=`13`、IN2=`12` | 已實測可動；正負 throttle 對應的實際車行方向待記錄 |
-| 控制板 → 前輪舵機 | MG996R 三芯接 `PWM/Servo 7` | `servo_channel=7`；PCA9685 Channel `7` | 已實測可動；實際 VCC 電壓與排針順序待量測／核對 |
+| 控制板 → 後輪馬達 | 馬達紅／黑兩線接藍色螺絲接線柱 `M4` | `motor_channel=4`；PCA9685 IN1=`13`、IN2=`12` | 已實測可動；`drive-check` 正 throttle 使車前進 |
+| 控制板 → 前輪舵機 | MG996R 三芯接 `PWM/Servo 7` | `servo_channel=7`；PCA9685 Channel `7` | 已實測可動；`drive-check` 正 steering 使前輪略向右轉；VCC 電壓待量測 |
 
 ```mermaid
 flowchart LR
@@ -67,11 +67,11 @@ car = IoTSimpleCar(version=5, motor_channel=4, servo_channel=7)
 
 `address=0x60` 與 `pwm_frequency=50.0` 由類別預設值提供。**只寫 `IoTSimpleCar(version=5)` 會改用預設的 M1 與 Servo 0，和目前接線不符。**
 
-新的 `navigation/actuators/drive.py` 沿用同一組 M4／Servo 7 通道、I²C 位址、頻率與輸出限制，供 `main.py` 呼叫。這份新驅動尚未在實車上驗證；本節的「已實測」仍指助教範例 `car.py` 與目前接線。
+新的 `navigation/actuators/drive.py` 沿用同一組 M4／Servo 7 通道、I²C 位址、頻率與輸出限制，供 `main.py` 呼叫。使用者已在車輪架空時用 `main.py drive-check` 確認正 throttle 使車前進、正 steering 使前輪略向右轉；自動循跡仍未實車驗證。
 
 - `set_servo(deg)` 預設將命令限制在 `-22`～`22`，再加上 `90°` 作為舵機目標角度；這不是已校準的實際前輪轉角。
 - `set_motor(speed)` 的預設 `speed_max=0.25`、`speed_min=0.09`、`speed_small=0.01`；例如 `0.5` 會被限制為 `0.25`。目前成功運作不需要提高這些限制。
-- 正負 throttle 對應的前進／後退方向仍需依實車測試記錄，不應只由線色推斷。
+- `drive-check` 已確認正 throttle 為前進方向；負 throttle 與倒車行為尚未測試。
 
 ## 曾發生的故障與排除
 
@@ -102,7 +102,7 @@ car = IoTSimpleCar(version=5, motor_channel=4, servo_channel=7)
 | 電池、馬達與舵機的電源路徑／降壓輸出 | 原廠電路圖與各端口量測 |
 | 直流馬達型號與額定電壓 | 馬達標籤或產品資料 |
 | M1～M3、Servo 0～6 的實際端口映射 | 各端口獨立實測 |
-| 正負 throttle 對應的實際車行方向 | 車輪架空後的方向測試 |
+| 負 throttle 對應的倒車方向 | 車輪架空後的方向測試；正 throttle 已確認前進 |
 
 ## 操作安全
 
