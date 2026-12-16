@@ -1,2 +1,36 @@
-# python
-__pycache__
+# Python environments, caches and test output
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local configuration and AWS IoT credentials
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+.aws/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# AWS deployment output
+.aws-sam/
+/iot_final_project/cloud/*.zip
+
+# Editor, OS and runtime files
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
