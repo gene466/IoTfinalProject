@@ -101,6 +101,8 @@ class LineDetectorTests(unittest.TestCase):
     def test_blank_and_broad_dark_edge_are_rejected(self) -> None:
         blank = self.detector.detect(self.image)
         self.assertFalse(blank.found)
+        self.assertFalse(self.detector.detect(self.image, branch="left").found)
+        self.assertFalse(self.detector.detect(self.image, branch="right").found)
         broad = self.image.copy()
         broad[150:155] = 25
         self.assertFalse(self.detector.detect(broad).found)
@@ -112,6 +114,51 @@ class LineDetectorTests(unittest.TestCase):
         result = self.detector.detect(image)
         self.assertFalse(result.found)
         self.assertEqual(result.reason, "ambiguous")
+
+    def test_y_junction_selects_requested_arm(self) -> None:
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        cv2.line(image, (145, 239), (145, 130), (45, 45, 45), 35)
+        cv2.line(image, (145, 130), (0, 20), (45, 45, 45), 35)
+        cv2.line(image, (145, 130), (319, 20), (45, 45, 45), 35)
+        left = self.detector.detect(image, branch="left")
+        right = self.detector.detect(image, branch="right")
+        self.assertEqual(left.reason, "y_junction")
+        self.assertTrue(left.near_visible)
+        self.assertLess(left.branch_heading_offset, 0)
+        self.assertEqual(right.reason, "y_junction")
+        self.assertGreater(right.branch_heading_offset, 0)
+
+    def test_y_junction_near_top_is_detected_before_stem_reaches_fork(self) -> None:
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        cv2.line(image, (160, 239), (160, 50), (45, 45, 45), 32)
+        cv2.line(image, (160, 50), (25, 0), (45, 45, 45), 20)
+        cv2.line(image, (160, 50), (295, 0), (45, 45, 45), 20)
+        result = self.detector.detect(image, branch="left")
+        self.assertEqual(result.reason, "y_junction")
+        self.assertLess(result.junction_y, 60)
+
+    def test_straight_line_has_no_branch_heading(self) -> None:
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        cv2.line(image, (145, 239), (145, 0), (45, 45, 45), 35)
+        result = self.detector.detect(image, branch="right")
+        self.assertTrue(result.found)
+        self.assertAlmostEqual(result.branch_heading_offset, 0, delta=0.05)
+
+    def test_selected_branch_remains_followable_after_stem_leaves_view(self) -> None:
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        cv2.line(image, (80, 239), (300, 50), (45, 45, 45), 40)
+        cv2.line(image, (0, 170), (0, 210), (45, 45, 45), 15)
+        result = self.detector.detect(image, branch="right")
+        self.assertEqual(result.reason, "selected_branch")
+        self.assertTrue(result.near_visible)
+        self.assertGreater(result.branch_heading_offset, 0.5)
+
+    def test_left_branch_at_image_edge_keeps_left_turn_heading(self) -> None:
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        cv2.line(image, (0, 130), (140, 239), (45, 45, 45), 40)
+        result = self.detector.detect(image, branch="left")
+        self.assertEqual(result.reason, "selected_branch")
+        self.assertLess(result.branch_heading_offset, -0.35)
 
 
 if __name__ == "__main__":

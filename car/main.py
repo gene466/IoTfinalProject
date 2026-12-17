@@ -25,11 +25,13 @@ def follow_line_command(args) -> int:
                     result = follow_line(camera, detector, controller, args.duration,
                                          args.throttle, drive=guarded_drive,
                                          debug_dir=args.debug_dir,
-                                         corner_line_loss_seconds=args.corner_line_loss_seconds)
+                                         corner_line_loss_seconds=args.corner_line_loss_seconds,
+                                         branch=args.branch)
         else:
             result = follow_line(camera, detector, controller, args.duration,
                                  args.throttle, debug_dir=args.debug_dir,
-                                 corner_line_loss_seconds=args.corner_line_loss_seconds)
+                                 corner_line_loss_seconds=args.corner_line_loss_seconds,
+                                 branch=args.branch)
     print(f"Follow-line ended: {result.reason}; {result.frames} frames, "
           f"{result.elapsed_seconds:.2f} s")
     return 0 if result.reason == "duration_complete" else 1
@@ -48,6 +50,8 @@ def main() -> int:
         "follow-line", help="briefly follow a visible black line; camera-only unless --drive"
     )
     follow.add_argument("--drive", action="store_true", help="enable motor and steering")
+    follow.add_argument("--branch", choices=("left", "right"),
+                        help="select a branch when the camera sees a Y junction")
     follow.add_argument("--duration", type=float, default=3.0, help="seconds, at most 10")
     follow.add_argument("--throttle", type=float, default=0.10,
                         help="forward throttle when --drive is set, 0.09 to 0.15")

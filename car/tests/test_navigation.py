@@ -55,10 +55,11 @@ class FakeHardwareDrive:
 
 
 def detection(found=True, near_visible=True, offset=0.0, reason="line",
-              corner_direction=0):
+              corner_direction=0, branch_heading_offset=None):
     return SimpleNamespace(found=found, near_visible=near_visible,
                            offset=offset, reason=reason,
-                           corner_direction=corner_direction)
+                           corner_direction=corner_direction,
+                           branch_heading_offset=branch_heading_offset)
 
 
 class NavigationTests(unittest.TestCase):
@@ -67,6 +68,28 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(controller.update(1), 30)
         self.assertEqual(controller.update(-1), -30)
         self.assertEqual(controller.update(0), 0)
+
+    def test_requested_branch_controls_turn_despite_stem_offset(self) -> None:
+        class BranchDetector:
+            def __init__(self):
+                self.requested = []
+
+            def detect(self, _image, branch):
+                self.requested.append(branch)
+                heading = 0.7 if branch == "right" else -0.7
+                return detection(offset=-0.28, reason="y_junction",
+                                 branch_heading_offset=heading)
+
+        for branch, expected_sign in (("right", 1), ("left", -1)):
+            detector = BranchDetector()
+            drive = FakeDrive()
+            result = follow_line(FakeCamera(), detector, SteeringController(kp=30),
+                                 0.02, 0.1, drive=drive,
+                                 report=lambda _: None, branch=branch)
+            self.assertEqual(result.reason, "duration_complete")
+            self.assertEqual(detector.requested[0], branch)
+            self.assertGreater(len(drive.commands), 0)
+            self.assertEqual(drive.commands[0][1], 30.0 * expected_sign)
 
     def test_line_loss_stops_after_one_valid_frame(self) -> None:
         drive = FakeDrive()

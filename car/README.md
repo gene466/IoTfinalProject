@@ -22,7 +22,7 @@ car/
 └── data/raw_images/             採集的影像資料，預設不納入版本控制
 ```
 
-`navigation` 現在可接收 `camera` 偵測到的黑線位置與角落提示，經比例控制器呼叫 `actuators.DriveController`。`main.py follow-line` 預設只顯示相機判斷；加上 `--drive` 才啟動馬達。短直線已有實車試跑，尖銳 90° U 彎仍無法穩定接回線；下一步測試使用者改貼的較平緩彎道。詳細紀錄見 [循跡操作](docs/line_following.md)；MQTT／垃圾收集流程仍待實作。
+`navigation` 接收 `camera` 偵測到的膠帶位置，經控制器呼叫 `actuators.DriveController`。`main.py follow-line` 預設只顯示相機判斷；加上 `--drive` 才啟動馬達。Y 字賽道可用 `--branch left` 或 `--branch right` 指定支線，命令與實車結果見 [Y 字分岔循跡](docs/y_branching.md)。尖銳 90° U 彎的舊測試紀錄見 [循跡操作](docs/line_following.md)；MQTT／垃圾收集流程仍待實作。
 
 Phase 1 連續取像使用 Raspberry Pi OS 的 `python3-picamera2` 和 `python3-numpy` APT 套件，並透過下方的 `--system-site-packages` 虛擬環境匯入；目前不需在 `requirement.txt` 加入另一份相機套件。若是全新 RPi 且缺少這些套件，可先執行 `sudo apt install python3-picamera2 python3-numpy`。取像與採集指令見 [黑線循跡 Phase 1 文件](docs/line_following.md)。
 

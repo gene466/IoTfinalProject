@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from time import monotonic, monotonic_ns
 
+from navigation.actuators.drive import STEERING_LIMIT_DEGREES
+
 
 MAX_FRAME_AGE_SECONDS = 0.25
 CORNER_STEERING_DEGREES = 30.0
@@ -24,7 +26,8 @@ class FollowResult:
 
 def follow_line(camera, detector, controller, duration: float, throttle: float,
                 drive=None, report=print, debug_dir: Path | None = None,
-                corner_line_loss_seconds: float = CORNER_LINE_LOSS_SECONDS) -> FollowResult:
+                corner_line_loss_seconds: float = CORNER_LINE_LOSS_SECONDS,
+                branch: str | None = None) -> FollowResult:
     """Steer while the near black line is visible; stop on any failed frame."""
     started = monotonic()
     frames = 0
@@ -37,7 +40,8 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
         while monotonic() - started < duration:
             frame = camera.capture_frame()
             frames += 1
-            detection = detector.detect(frame.image)
+            detection = (detector.detect(frame.image, branch=branch) if branch is not None
+                         else detector.detect(frame.image))
             age = (monotonic_ns() - frame.received_at_ns) / 1e9
             sample = None
             if recent is not None:
@@ -50,7 +54,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 return FollowResult("stale_frame", frames, monotonic() - started)
             if monotonic() - started >= duration:
                 return FollowResult("duration_complete", frames, monotonic() - started)
-            hint = detection.corner_direction
+            hint = detection.corner_direction if branch is None else 0
             if (corner_direction == 0 and hint != 0
                     and detection.found and detection.near_visible):
                 corner_direction = hint
@@ -86,6 +90,13 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     report(f"frame {frame.frame_id}: {detection.reason}; stopped")
                     return FollowResult(detection.reason, frames, monotonic() - started)
                 steering = controller.update(detection.offset)
+                if branch is not None and detection.reason == "y_junction":
+                    steering = (-STEERING_LIMIT_DEGREES if branch == "left"
+                                else STEERING_LIMIT_DEGREES)
+                elif branch is not None and detection.branch_heading_offset is not None:
+                    steering += 45.0 * detection.branch_heading_offset
+                    steering = max(-STEERING_LIMIT_DEGREES,
+                                   min(STEERING_LIMIT_DEGREES, steering))
                 commanded_throttle = throttle
             if sample is not None:
                 sample["steering_degrees"] = steering
@@ -93,8 +104,10 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 drive.command(commanded_throttle, steering)
             if frames == 1 or frames % 5 == 0:
                 offset_text = "none" if detection.offset is None else f"{detection.offset:+.2f}"
+                branch_text = "" if branch is None else f", branch={branch}"
                 report(f"frame {frame.frame_id}: offset={offset_text}, "
-                       f"steering={steering:+.1f} deg, corner={corner_direction}")
+                       f"steering={steering:+.1f} deg, corner={corner_direction}"
+                       f"{branch_text}, reason={detection.reason}")
         return FollowResult("duration_complete", frames, monotonic() - started)
     finally:
         if drive is not None:

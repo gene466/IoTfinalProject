@@ -50,6 +50,8 @@ class LineDetection:
     roi_top_y: int
     threshold: int
     corner_direction: int = 0
+    branch_heading_offset: float | None = None
+    junction_y: int | None = None
 
 
 class LineDetector:
@@ -58,7 +60,7 @@ class LineDetector:
     def __init__(self, config: DetectorConfig | None = None) -> None:
         self.config = config or DetectorConfig()
 
-    def detect(self, image_rgb: np.ndarray) -> LineDetection:
+    def detect(self, image_rgb: np.ndarray, branch: str | None = None) -> LineDetection:
         if (
             image_rgb.ndim != 3
             or image_rgb.shape[2] != 3
@@ -78,6 +80,18 @@ class LineDetector:
         background = float(np.median(gray))
         threshold = max(1, int(min(otsu_threshold, background * self.config.max_dark_ratio)))
         mask = np.where(gray <= threshold, 255, 0).astype(np.uint8)
+        if branch is not None:
+            if branch not in ("left", "right"):
+                raise ValueError("branch must be left or right")
+            full_mask = gray_full <= threshold
+            junction = _find_y_junction(full_mask, roi_top_y, width, height,
+                                        threshold, branch)
+            if junction is not None:
+                return junction
+            path = _track_selected_branch(full_mask, roi_top_y, width, height,
+                                          threshold, branch)
+            if path is not None:
+                return path
         far_threshold = max(threshold, int(background * 0.55))
         corner_direction = _find_corner_direction(gray_full <= far_threshold)
 
@@ -128,6 +142,97 @@ class LineDetector:
         reason = "line" if near_visible else "line_exits_side"
         return LineDetection(True, near_visible, reason, center_x, offset, bbox,
                              roi_top_y, threshold, corner_direction)
+
+
+def _dark_runs(row: np.ndarray, minimum_width: int) -> list[tuple[int, int]]:
+    edges = np.diff(np.pad(row.astype(np.int8), 1))
+    starts = np.flatnonzero(edges == 1)
+    ends = np.flatnonzero(edges == -1)
+    return [(int(start), int(end)) for start, end in zip(starts, ends)
+            if end - start >= minimum_width]
+
+
+def _find_y_junction(mask: np.ndarray, roi_top_y: int, width: int, height: int,
+                     threshold: int, branch: str) -> LineDetection | None:
+    """Find two distant arms that converge on one visible near stem."""
+    minimum_width = max(5, int(width * 0.025))
+    near_centers = []
+    near_widths = []
+    for y in range(int(height * 0.83), height, 3):
+        runs = _dark_runs(mask[y], minimum_width)
+        if len(runs) != 1:
+            continue
+        start, end = runs[0]
+        near_centers.append((start + end - 1) / 2)
+        near_widths.append(end - start)
+    if len(near_centers) < 5:
+        return None
+    near_center = float(np.median(near_centers))
+    near_width = float(np.median(near_widths))
+    if near_width > width * 0.35:
+        return None
+
+    split_rows = []
+    for y in range(0, int(height * 0.70), 2):
+        runs = _dark_runs(mask[y], minimum_width)
+        if len(runs) != 2:
+            continue
+        left, right = runs
+        gap = right[0] - left[1]
+        if (gap < width * 0.05
+                or abs((left[1] + right[0]) / 2 - near_center) > width * 0.25):
+            continue
+        split_rows.append((y, (left[0] + left[1] - 1) / 2,
+                           (right[0] + right[1] - 1) / 2))
+    if len(split_rows) < 5 or split_rows[-1][0] < height * 0.08:
+        return None
+    # Use the farthest reliable rows for a heading estimate, while the stem
+    # remains the near-position reference for straight-line correction.
+    far_rows = split_rows[:max(5, len(split_rows) // 3)]
+    selected = 1 if branch == "left" else 2
+    target_x = float(np.median([row[selected] for row in far_rows]))
+    half_width = (width - 1) / 2
+    return LineDetection(
+        True, True, "y_junction", near_center,
+        (near_center - half_width) / half_width,
+        (int(near_center - near_width / 2), split_rows[-1][0],
+         int(near_width), height - split_rows[-1][0]),
+        roi_top_y, threshold, 0,
+        (target_x - near_center) / half_width, split_rows[-1][0],
+    )
+
+
+def _track_selected_branch(mask: np.ndarray, roi_top_y: int, width: int,
+                           height: int, threshold: int,
+                           branch: str) -> LineDetection | None:
+    """Follow the chosen diagonal after the Y's stem leaves the camera view."""
+    points = []
+    minimum_width = max(5, int(width * 0.025))
+    for y in range(int(height * 0.3), height, 3):
+        runs = _dark_runs(mask[y], minimum_width)
+        if not runs:
+            continue
+        start, end = runs[0] if branch == "left" else runs[-1]
+        if end - start > width * 0.42:
+            continue
+        points.append((y, (start + end - 1) / 2))
+    if (len(points) < 12 or points[-1][0] < height * 0.9
+            or points[-1][0] - points[0][0] < height * 0.30):
+        return None
+    sample_count = max(3, len(points) // 4)
+    far = [x for _, x in points[:sample_count]]
+    near = [x for _, x in points[-sample_count:]]
+    near_x = float(np.median(near))
+    far_x = float(np.median(far))
+    half_width = (width - 1) / 2
+    return LineDetection(
+        True, True, "selected_branch", near_x,
+        (near_x - half_width) / half_width,
+        (int(min(x for _, x in points)), min(y for y, _ in points),
+         int(max(x for _, x in points) - min(x for _, x in points) + 1),
+         max(y for y, _ in points) - min(y for y, _ in points) + 1),
+        roi_top_y, threshold, 0, (far_x - near_x) / half_width,
+    )
 
 
 def _find_corner_direction(dark: np.ndarray) -> int:

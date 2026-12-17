@@ -5,19 +5,19 @@
 ## 先知道的狀態
 
 - 車是 Raspberry Pi 3 Model B，CSI Camera Module v2.1（IMX219）。馬達接 M4，MG996R 轉向舵機接 Servo 7，控制板使用 PCA9685 `0x60`、50 Hz。使用者已用 `drive-check` 確認**正 throttle 讓車前進、正 steering 讓前輪略向右轉**；接線細節見 [硬體文件](car/docs/car_hardware.md)。
-- 原鏡頭檔位的畫面下緣約能看到前輪前方 **16 公分**地面；2026-12-17 晚上鏡頭往上調一檔，2026-12-18 使用者決定改回原本較朝地面的檔位。賽道是黑膠帶的尖銳 90° U 形；使用者下一步要把彎角改貼成「120°」較平緩形狀。下次先確認角度指的是膠帶內角或車輛轉向角。
-- RPi Camera Module v2.1 可用，取像 `320×240`、目標 15 FPS。`follow-line` 短直線已在地面多次修正偏移：例如 offset -0.32 到第 10 幀約 -0.02；不用要求使用者把車精準置中。+30° 舵機命令已確認能右轉，架空時無卡住或異音。尖銳 90° 彎則尚未完成自動循跡。
-- 上調鏡頭後，遠方橫線更早出現，但車在轉彎中失線；固定 +30°、throttle 0.15 延長右轉時，線會短暫斜橫穿畫面，再次離開。舊辨識器曾把這種橫向膠帶誤當成可沿行直線，已修正為拒絕；RPi 19 項測試通過，修正後尚未再做移動實測。完整紀錄、影格路徑與新賽道起手步驟見 [循跡文件](car/docs/line_following.md)。
+- 鏡頭已調回最朝地面的檔位。舊的尖銳 90° U 形已換成黑色膠帶 Y 字賽道；舊 U 彎的失敗紀錄見 [循跡文件](car/docs/line_following.md)。
+- `main.py follow-line --branch left|right` 已可從命令列選 Y 字支線，未來 MQTT 可把路線傳給 `follow_line(..., branch=...)`。2026-12-18 實車從中央直線距交會點約 40–45 公分出發，`--throttle 0.15 --kp 30`：左支線約 3.08 秒、右支線約 4.29 秒，現場確認兩側都走到各自的膠帶末端。右支線貼線程度較好；末端因 `no_candidate` 自動停車。操作見 [Y 字分岔文件](car/docs/y_branching.md)。
+- RPi Camera Module v2.1 可用，取像 `320×240`、目標 15 FPS。直線偏移可自動修正，不用要求使用者把車精準置中。+30° 舵機命令已確認能右轉，架空時無卡住或異音；左轉也已實車驗證。
 
 ## 檔案閱讀順序
 
 | 順序 | 檔案 | 先讀的理由 |
 | --- | --- | --- |
 | 1 | [car/plan.md](car/plan.md) | 階段、已知缺口與下一步 |
-| 2 | [car/docs/line_following.md](car/docs/line_following.md) | RPi 指令、影像樣本、跟線試跑步驟和停車條件 |
+| 2 | [car/docs/y_branching.md](car/docs/y_branching.md)、[car/docs/line_following.md](car/docs/line_following.md) | 現行 Y 字選路命令；舊循跡實驗紀錄 |
 | 3 | [car/docs/car_hardware.md](car/docs/car_hardware.md) | 實際接線、通道及已確認的控制方向 |
 | 4 | [car/README.md](car/README.md)、[car/requirement.txt](car/requirement.txt) | 專案架構、RPi 安裝與虛擬環境 |
-| 5 | [car/main.py](car/main.py) | CLI 入口：`drive-check`、`follow-line`、`--drive` |
+| 5 | [car/main.py](car/main.py) | CLI 入口：`drive-check`、`follow-line --branch left|right --drive` |
 | 6 | [car/navigation/camera/capture.py](car/navigation/camera/capture.py)、[line_detector.py](car/navigation/camera/line_detector.py) | Picamera2 影格與黑線位置；先理解 `found` 和 `near_visible` |
 | 7 | [car/navigation/navigator.py](car/navigation/navigator.py)、[controller.py](car/navigation/controller.py)、[safety.py](car/navigation/safety.py) | 即時迴圈、比例轉向、影格期限及馬達 watchdog |
 | 8 | [car/navigation/actuators/drive.py](car/navigation/actuators/drive.py)、[car/tests/](car/tests/) | 馬達／舵機限制與目前的行為測試 |
@@ -26,9 +26,9 @@
 
 ## 接下來直接做
 
-1. 使用者改貼彎道為「120°」並把鏡頭調回原本較朝地面的檔位後，先拍賽道全景與車載相機照片。確認實際行進方向的轉角、車頭朝向、黑線在畫面下緣的位置；勿沿用上調檔位的角落門檻效果。
-2. 不開馬達跑 `follow-line --duration 2 --debug-dir ...`，檢查 `found`、`near_visible`、`offset` 和角落提示是否符合新賽道。特別檢查地磚縫、橫向膠帶是否造成誤判；相機畫面中線斜橫穿下緣時不應當成可沿行的直線。
-3. 靜態檢查通過後，再在人站旁邊時做短時間 `--drive`。從可見的直線起跑即可，程式應自行修正 -0.3 左右的偏移。每次記錄提示幀、失線幀、停車原因與實際位置；失線後請使用者放回可見的起點再試。
+1. Y 字路線選擇已完成。下一步可改善左支線的貼線程度，並在不同起點重複驗證；不要把 7 秒命令因膠帶末端而提前停車誤判為分岔失敗。
+2. 接 MQTT 時讓收到的 `left`／`right` 呼叫現有 `follow_line(..., branch=...)` 介面；先明確定義無效訊號、重複訊號與行駛中的新訊號如何處理。
+3. 若更改膠帶、鏡頭或速度，先用不開馬達的 `follow-line --branch ... --duration 2 --debug-dir ...` 檢查，再由人在旁做短時間 `--drive` 實測。每次記錄分岔幀、失線幀、停車原因與實際位置。
 4. RPi 專案：`/home/trashcar/Downloads/IoTfinalProject/car`；虛擬環境：`~/venvs/iotfinalproject-car`。本機程式已由 Codex 直接 SCP 到 RPi 作試跑，但 **Git 同步由使用者自行處理**，Codex 不執行任何 Git 指令。
 
 在 RPi 的指令：
@@ -36,12 +36,11 @@
 ```bash
 cd ~/Downloads/IoTfinalProject/car
 source ~/venvs/iotfinalproject-car/bin/activate
-python -m navigation.camera.tools.capture_dataset --scenario angle_120_start --count 1
-python -m navigation.camera.tools.inspect_line --input data/raw_images
-python main.py follow-line --duration 2 --debug-dir data/line_debug/angle_120_dry
+python main.py follow-line --branch left --duration 2 --debug-dir data/line_debug/y_left_dry
+python main.py follow-line --branch right --duration 2 --debug-dir data/line_debug/y_right_dry
 ```
 
-上述三行都不啟動馬達。`--drive` 才會移動；跟線 throttle 限於 `0.09`～`0.15`、正式舵機命令偏移限於 ±30°、單次時間上限 10 秒。一般失線立即停車；角落提示期間若近端線連續消失超過 0.5 秒也會停車。人仍須在旁能立即斷電。
+上述命令不啟動馬達。`--drive` 才會移動；跟線 throttle 限於 `0.09`～`0.15`、正式舵機命令偏移限於 ±30°、單次時間上限 10 秒。Y 字模式失線或到達膠帶末端會立即停車。人仍須在旁能立即斷電。
 
 ## 程式與資料入口
 
