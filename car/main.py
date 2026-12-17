@@ -24,10 +24,12 @@ def follow_line_command(args) -> int:
                 with DriveWatchdog(drive) as guarded_drive:
                     result = follow_line(camera, detector, controller, args.duration,
                                          args.throttle, drive=guarded_drive,
-                                         debug_dir=args.debug_dir)
+                                         debug_dir=args.debug_dir,
+                                         corner_line_loss_seconds=args.corner_line_loss_seconds)
         else:
             result = follow_line(camera, detector, controller, args.duration,
-                                 args.throttle, debug_dir=args.debug_dir)
+                                 args.throttle, debug_dir=args.debug_dir,
+                                 corner_line_loss_seconds=args.corner_line_loss_seconds)
     print(f"Follow-line ended: {result.reason}; {result.frames} frames, "
           f"{result.elapsed_seconds:.2f} s")
     return 0 if result.reason == "duration_complete" else 1
@@ -53,6 +55,8 @@ def main() -> int:
                         help="steering degrees per unit line offset")
     follow.add_argument("--debug-dir", type=Path,
                         help="save the last 120 annotated frames after the run")
+    follow.add_argument("--corner-line-loss-seconds", type=float, default=0.5,
+                        help="stop after this many seconds without a near line during a corner (0.5 to 3)")
     args = parser.parse_args()
 
     if args.command is None:
@@ -66,6 +70,9 @@ def main() -> int:
             parser.error("--throttle must be between 0.09 and 0.15")
         if not isfinite(args.kp) or not 0 < args.kp <= 60:
             parser.error("--kp must be greater than 0 and at most 60")
+        if (not isfinite(args.corner_line_loss_seconds)
+                or not 0.5 <= args.corner_line_loss_seconds <= 3):
+            parser.error("--corner-line-loss-seconds must be between 0.5 and 3")
         try:
             return follow_line_command(args)
         except KeyboardInterrupt:

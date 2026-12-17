@@ -22,7 +22,7 @@ car/
 └── data/raw_images/             採集的影像資料，預設不納入版本控制
 ```
 
-`navigation` 現在可接收 `camera` 偵測到的黑線位置與直角提示，經比例控制器呼叫 `actuators.DriveController`。`main.py follow-line` 預設只顯示相機判斷；加上 `--drive` 才啟動馬達。短直線已有實車試跑，尖銳直角尚未成功。詳細紀錄見 [循跡操作](docs/line_following.md)；MQTT／垃圾收集流程仍待實作。
+`navigation` 現在可接收 `camera` 偵測到的黑線位置與角落提示，經比例控制器呼叫 `actuators.DriveController`。`main.py follow-line` 預設只顯示相機判斷；加上 `--drive` 才啟動馬達。短直線已有實車試跑，尖銳 90° U 彎仍無法穩定接回線；下一步測試使用者改貼的較平緩彎道。詳細紀錄見 [循跡操作](docs/line_following.md)；MQTT／垃圾收集流程仍待實作。
 
 Phase 1 連續取像使用 Raspberry Pi OS 的 `python3-picamera2` 和 `python3-numpy` APT 套件，並透過下方的 `--system-site-packages` 虛擬環境匯入；目前不需在 `requirement.txt` 加入另一份相機套件。若是全新 RPi 且缺少這些套件，可先執行 `sudo apt install python3-picamera2 python3-numpy`。取像與採集指令見 [黑線循跡 Phase 1 文件](docs/line_following.md)。
 
@@ -39,7 +39,7 @@ python main.py drive-check --throttle 0.1 --steering 0 --duration 1
 
 這會讓馬達短暫運轉；`--duration` 上限為 5 秒。`python main.py drive-check --throttle 0 --steering 10 --duration 1` 可單獨檢查轉向。這兩個方向已由使用者在車輪架空時確認。
 
-跟線短試跑先將車對準黑線，執行 `python main.py follow-line --duration 3` 查看鏡頭判斷；確認後才用 `python main.py follow-line --drive --duration 3 --throttle 0.10` 移動。`--debug-dir data/line_debug/試跑名稱` 可在停車後保存最近最多 120 幀供分析。`--drive` 模式在失線、影格過期、角落提示後持續失線或控制迴圈停頓時停止馬達；詳細測試順序與參數見 [循跡操作](docs/line_following.md)。
+跟線短試跑先執行 `python main.py follow-line --duration 3` 查看鏡頭判斷；確認後才用 `python main.py follow-line --drive --duration 3 --throttle 0.10` 移動。線在畫面內但略偏左／右時，程式會自行修正。`--debug-dir data/line_debug/試跑名稱` 可在停車後保存最近最多 120 幀原始與標註影像供分析。`--drive` 模式在失線、影格過期、角落提示後持續失線或控制迴圈停頓時停止馬達；詳細測試順序與參數見 [循跡操作](docs/line_following.md)。
 
 ## 1. 安裝系統套件並啟用 I²C
 

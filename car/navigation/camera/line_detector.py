@@ -78,7 +78,8 @@ class LineDetector:
         background = float(np.median(gray))
         threshold = max(1, int(min(otsu_threshold, background * self.config.max_dark_ratio)))
         mask = np.where(gray <= threshold, 255, 0).astype(np.uint8)
-        corner_direction = _find_corner_direction(gray_full <= threshold)
+        far_threshold = max(threshold, int(background * 0.55))
+        corner_direction = _find_corner_direction(gray_full <= far_threshold)
 
         count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
         candidates: list[tuple[float, int, tuple[int, int, int, int]]] = []
@@ -94,6 +95,7 @@ class LineDetector:
                 area < self.config.min_area
                 or box_height < roi_height * self.config.min_height_ratio
                 or area / box_height > width * self.config.max_mean_width_ratio
+                or box_width > box_height * 1.8
                 or not acceptable_gap
             ):
                 continue
@@ -129,22 +131,38 @@ class LineDetector:
 
 
 def _find_corner_direction(dark: np.ndarray) -> int:
-    """Look for a thick horizontal branch reaching one image side."""
+    """Find a far horizontal branch that extends from the near tape."""
     height, width = dark.shape
     counts = dark.sum(axis=1)
     first = np.argmax(dark, axis=1)
     last = width - 1 - np.argmax(dark[:, ::-1], axis=1)
-    # A near-vertical tape may touch an image edge for many rows. A corner
-    # branch must span much farther horizontally than the tape itself.
-    substantial = counts >= width * 0.30
+    near = dark[int(height * 0.7):]
+    near_x = np.nonzero(near)[1]
+    if near_x.size == 0:
+        return 0
+    near_center = float(np.median(near_x))
+    near_width = float(np.median(counts[int(height * 0.7):]))
+    span = last - first + 1
+    # A distant branch is only a few pixels thick, but spans far more
+    # horizontally than the near straight tape. The width comparison keeps
+    # a wide straight tape at the image edge from looking like a corner.
+    substantial = ((counts >= width * 0.075)
+                   & (span >= width * 0.22)
+                   & (span >= near_width * 1.7))
     rows = np.arange(height)
-    search = rows < height * 0.9
-    right = search & substantial & (first > width * 0.5) & (last >= width - 2)
-    left = search & substantial & (last < width * 0.5) & (first <= 1)
+    # Ignore a branch at the horizon: on this camera it can still be far
+    # beyond the vehicle's turning point and should not start a turn yet.
+    search = (rows >= height * 0.22) & (rows < height * 0.75)
+    right = (search & substantial & (first > width * 0.45)
+             & (last >= width * 0.8)
+             & (abs(first - near_center) < width * 0.14))
+    left = (search & substantial & (last < width * 0.55)
+            & (first <= width * 0.2)
+            & (abs(last - near_center) < width * 0.14))
 
     def has_run(matches: np.ndarray) -> bool:
         return bool(np.any(np.convolve(matches.astype(np.uint8),
-                                      np.ones(5, dtype=np.uint8), mode="valid") >= 5))
+                                      np.ones(3, dtype=np.uint8), mode="valid") >= 3))
 
     right_corner = has_run(right)
     left_corner = has_run(left)

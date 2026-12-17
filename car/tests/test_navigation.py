@@ -88,20 +88,26 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(drive.commands, [])
         self.assertGreaterEqual(drive.stops, 1)
 
-    def test_corner_hint_turns_until_line_reacquired(self) -> None:
+    def test_corner_does_not_reacquire_the_old_straight_line(self) -> None:
+        class SlowCamera(FakeCamera):
+            def capture_frame(self):
+                sleep(0.28)
+                return super().capture_frame()
+
         drive = FakeDrive()
         results = [
-            detection(False, False, None, "no_candidate", corner_direction=1),
-            detection(False, False, None, "no_candidate"),
+            detection(offset=0.2, corner_direction=1),
             detection(offset=0.2), detection(offset=0.1), detection(offset=0.1),
             detection(False, False, None, "no_candidate"),
+            detection(False, False, None, "no_candidate"),
         ]
-        result = follow_line(FakeCamera(), FakeDetector(*results),
+        result = follow_line(SlowCamera(), FakeDetector(*results),
                              SteeringController(), 3, 0.1,
                              drive=drive, report=lambda _: None)
-        self.assertEqual(result.reason, "no_candidate")
+        self.assertEqual(result.reason, "corner_line_lost")
         self.assertEqual(drive.commands[0], (0.1, 30.0))
         self.assertEqual(drive.commands[1], (0.1, 30.0))
+        self.assertEqual(drive.commands[3], (0.1, 30.0))
         self.assertGreaterEqual(drive.stops, 1)
 
     def test_corner_stops_after_line_disappears(self) -> None:
@@ -113,7 +119,8 @@ class NavigationTests(unittest.TestCase):
         drive = FakeDrive()
         result = follow_line(
             SlowCamera(),
-            FakeDetector(detection(False, False, None, "no_candidate", 1),
+            FakeDetector(detection(offset=0.2, corner_direction=1),
+                         detection(False, False, None, "no_candidate"),
                          detection(False, False, None, "no_candidate"),
                          detection(False, False, None, "no_candidate")),
             SteeringController(), 3, 0.15, drive=drive, report=lambda _: None,

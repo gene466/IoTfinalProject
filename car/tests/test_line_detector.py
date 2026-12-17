@@ -64,9 +64,24 @@ class LineDetectorTests(unittest.TestCase):
         result = self.detector.detect(image)
         self.assertEqual(result.corner_direction, 1)
 
+    def test_far_branch_waits_until_it_reaches_the_turning_region(self) -> None:
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        cv2.rectangle(image, (150, 0), (190, 239), (60, 60, 60), -1)
+        cv2.line(image, (175, 30), (319, 30), (75, 75, 75), 3)
+        result = self.detector.detect(image)
+        self.assertTrue(result.near_visible)
+        self.assertEqual(result.corner_direction, 0)
+        cv2.line(image, (175, 80), (319, 80), (75, 75, 75), 3)
+        self.assertEqual(self.detector.detect(image).corner_direction, 1)
+
     def test_wide_straight_tape_at_edge_is_not_a_corner(self) -> None:
         image = np.full((240, 320, 3), 210, dtype=np.uint8)
         cv2.rectangle(image, (0, 0), (70, 239), (60, 60, 60), -1)
+        result = self.detector.detect(image)
+        self.assertEqual(result.corner_direction, 0)
+
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        cv2.rectangle(image, (230, 0), (319, 239), (60, 60, 60), -1)
         result = self.detector.detect(image)
         self.assertEqual(result.corner_direction, 0)
 
@@ -76,6 +91,12 @@ class LineDetectorTests(unittest.TestCase):
         cv2.line(image, (0, 60), (319, 60), (90, 90, 90), 2)
         result = self.detector.detect(image)
         self.assertEqual(result.corner_direction, 0)
+
+    def test_transverse_tape_is_not_a_followable_straight_line(self) -> None:
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        cv2.line(image, (0, 230), (319, 150), (60, 60, 60), 20)
+        result = self.detector.detect(image)
+        self.assertFalse(result.found)
 
     def test_blank_and_broad_dark_edge_are_rejected(self) -> None:
         blank = self.detector.detect(self.image)

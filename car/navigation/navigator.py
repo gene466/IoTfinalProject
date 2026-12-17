@@ -10,8 +10,9 @@ from time import monotonic, monotonic_ns
 
 MAX_FRAME_AGE_SECONDS = 0.25
 CORNER_STEERING_DEGREES = 30.0
-CORNER_TIMEOUT_SECONDS = 3.0
+CORNER_TIMEOUT_SECONDS = 4.0
 CORNER_LINE_LOSS_SECONDS = 0.5
+CORNER_MIN_TURN_SECONDS = 1.5
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,8 @@ class FollowResult:
 
 
 def follow_line(camera, detector, controller, duration: float, throttle: float,
-                drive=None, report=print, debug_dir: Path | None = None) -> FollowResult:
+                drive=None, report=print, debug_dir: Path | None = None,
+                corner_line_loss_seconds: float = CORNER_LINE_LOSS_SECONDS) -> FollowResult:
     """Steer while the near black line is visible; stop on any failed frame."""
     started = monotonic()
     frames = 0
@@ -49,21 +51,24 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
             if monotonic() - started >= duration:
                 return FollowResult("duration_complete", frames, monotonic() - started)
             hint = detection.corner_direction
-            if corner_direction == 0 and hint != 0:
+            if (corner_direction == 0 and hint != 0
+                    and detection.found and detection.near_visible):
                 corner_direction = hint
                 corner_started = monotonic()
                 corner_last_visible = corner_started
-                report(f"frame {frame.frame_id}: corner {'right' if hint > 0 else 'left'}; turning")
+                report(f"frame {frame.frame_id}: corner "
+                       f"{'right' if hint > 0 else 'left'}; turning")
             elif corner_direction != 0:
                 if monotonic() - corner_started > CORNER_TIMEOUT_SECONDS:
                     report(f"frame {frame.frame_id}: corner timeout; stopped")
                     return FollowResult("corner_timeout", frames, monotonic() - started)
                 if detection.found and detection.near_visible:
                     corner_last_visible = monotonic()
-                elif monotonic() - corner_last_visible > CORNER_LINE_LOSS_SECONDS:
+                elif monotonic() - corner_last_visible > corner_line_loss_seconds:
                     report(f"frame {frame.frame_id}: corner line lost; stopped")
                     return FollowResult("corner_line_lost", frames, monotonic() - started)
-                if (hint == 0 and detection.found and detection.near_visible
+                if (monotonic() - corner_started >= CORNER_MIN_TURN_SECONDS
+                        and hint == 0 and detection.found and detection.near_visible
                         and abs(detection.offset) < 0.45):
                     reacquired_frames += 1
                     if reacquired_frames >= 3:
@@ -108,6 +113,12 @@ def _write_debug_frames(directory: Path, samples) -> None:
     with (directory / "results.jsonl").open("w", encoding="utf-8") as log:
         for sample in samples:
             name = f"frame_{sample['frame_id']:04d}.jpg"
+            raw_name = f"raw_{name}"
+            bgr_raw = cv2.cvtColor(sample["image"], cv2.COLOR_RGB2BGR)
+            success, encoded = cv2.imencode(".jpg", bgr_raw)
+            if not success:
+                raise RuntimeError(f"Cannot encode debug image: {raw_name}")
+            (directory / raw_name).write_bytes(encoded.tobytes())
             overlay = draw_debug(sample["image"], sample["detection"])
             bgr = cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR)
             success, encoded = cv2.imencode(".jpg", bgr)
