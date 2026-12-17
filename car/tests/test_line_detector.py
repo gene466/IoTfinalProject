@@ -47,6 +47,16 @@ class LineDetectorTests(unittest.TestCase):
         self.assertTrue(result.near_visible)
         self.assertAlmostEqual(result.offset, 0, delta=0.15)
 
+    def test_wide_black_tape_is_detected(self) -> None:
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        tape = np.array([(130, 0), (170, 0), (172, 239), (100, 239)],
+                        dtype=np.int32)
+        cv2.fillPoly(image, [tape], (60, 60, 60))
+        result = self.detector.detect(image)
+        self.assertTrue(result.found)
+        self.assertTrue(result.near_visible)
+        self.assertLess(result.offset, 0)
+
     def test_blank_and_broad_dark_edge_are_rejected(self) -> None:
         blank = self.detector.detect(self.image)
         self.assertFalse(blank.found)

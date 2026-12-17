@@ -16,7 +16,7 @@ class DetectorConfig:
     roi_top: float = 0.45
     max_dark_ratio: float = 0.65
     min_height_ratio: float = 0.45
-    max_mean_width_ratio: float = 0.06
+    max_mean_width_ratio: float = 0.25
     bottom_gap_ratio: float = 0.12
     max_side_gap_ratio: float = 0.50
     min_area: int = 25

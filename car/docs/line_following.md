@@ -2,7 +2,7 @@
 
 目前已建立低解析度連續取像、影像採集及離線黑線偵測工具；這些工具**不會控制馬達或舵機**。`main.py follow-line` 另提供短時間的即時跟線原型，只有加上 `--drive` 才會移動。`320×240`、`15 FPS` 是測試起點，不是本車已驗證的最佳設定。
 
-## 已確認的環境與資料（截至 2026-12-16）
+## 已確認的環境與資料（截至 2026-12-17）
 
 | 項目 | RPi 上查到的狀態 |
 | --- | --- |
@@ -11,7 +11,7 @@
 | 相機 | Camera Module v2.1（IMX219），`rpicam-hello --list-cameras` 可辨識，單張 JPG 已由使用者實測成功 |
 | 相機軟體 | rpicam-apps 1.15.0、libcamera 0.8.0+rpt20261104、`python3-picamera2` 0.3.39 |
 | 影像套件 | `python3-numpy` 2.2.4，現有虛擬環境可匯入 Picamera2、NumPy、libcamera；OpenCV（`cv2`）目前未安裝 |
-| 賽道 | 2026-12-16 已用紙上直線採集新視角的置中、偏左、偏右與失線照片；仍沒有彎道或不同光照樣本 |
+| 賽道 | 2026-12-16 已用紙上畫線採集置中、偏左、偏右與失線照片；2026-12-17 換成黑色膠帶，仍沒有彎道樣本 |
 
 Picamera2、NumPy 與 libcamera 由 Raspberry Pi OS 的 APT 套件提供；現有虛擬環境使用 `--system-site-packages`，可直接匯入。取像與採集不需要 OpenCV；在 RPi 執行離線辨識前，安裝 `python3-opencv` 並檢查 `import cv2`。不要用 `pip` 混裝另一份 libcamera binding。
 
@@ -88,6 +88,8 @@ python -m navigation.camera.tools.inspect_line --input data/raw_images
 ## 即時跟線短試跑
 
 使用者已用 `drive-check` 確認：正 throttle 讓車前進，正 steering 讓前輪略向右轉。照片的 `offset` 正值代表線在影像右側，因此首版控制器用正角度向右修正。先把車對準黑線，確保前方有足夠紙張與空間，且旁邊有人能立即關閉馬達電源。
+
+2026-12-17 首次以黑色膠帶跑 `follow-line`，第一個影格回報 `no_candidate`。實拍膠帶在偵測區的平均寬度約 62 像素，超過舊版 19 像素的上限；已把預設寬度上限放寬至影像寬度的 25%。同一張實拍照片在本機重測為 `found=true`、`near_visible=true`、`offset≈-0.15`。需把此版程式同步到 RPi 後重新測試；此結果尚不代表車已能跟著膠帶移動。
 
 將程式更新到 RPi 後，先**不加 `--drive`**看即時判斷；車不會動：
 
