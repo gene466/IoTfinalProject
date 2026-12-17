@@ -2,6 +2,7 @@
 
 import argparse
 from math import isfinite
+from pathlib import Path
 from time import sleep
 
 from navigation.actuators import DriveController
@@ -22,10 +23,11 @@ def follow_line_command(args) -> int:
             with DriveController() as drive:
                 with DriveWatchdog(drive) as guarded_drive:
                     result = follow_line(camera, detector, controller, args.duration,
-                                         args.throttle, drive=guarded_drive)
+                                         args.throttle, drive=guarded_drive,
+                                         debug_dir=args.debug_dir)
         else:
             result = follow_line(camera, detector, controller, args.duration,
-                                 args.throttle)
+                                 args.throttle, debug_dir=args.debug_dir)
     print(f"Follow-line ended: {result.reason}; {result.frames} frames, "
           f"{result.elapsed_seconds:.2f} s")
     return 0 if result.reason == "duration_complete" else 1
@@ -49,6 +51,8 @@ def main() -> int:
                         help="forward throttle when --drive is set, 0.09 to 0.15")
     follow.add_argument("--kp", type=float, default=18.0,
                         help="steering degrees per unit line offset")
+    follow.add_argument("--debug-dir", type=Path,
+                        help="save the last 120 annotated frames after the run")
     args = parser.parse_args()
 
     if args.command is None:

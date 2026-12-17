@@ -57,6 +57,26 @@ class LineDetectorTests(unittest.TestCase):
         self.assertTrue(result.near_visible)
         self.assertLess(result.offset, 0)
 
+    def test_right_angle_tape_has_right_turn_hint(self) -> None:
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        cv2.rectangle(image, (165, 75), (220, 239), (60, 60, 60), -1)
+        cv2.rectangle(image, (200, 75), (319, 100), (60, 60, 60), -1)
+        result = self.detector.detect(image)
+        self.assertEqual(result.corner_direction, 1)
+
+    def test_wide_straight_tape_at_edge_is_not_a_corner(self) -> None:
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        cv2.rectangle(image, (0, 0), (70, 239), (60, 60, 60), -1)
+        result = self.detector.detect(image)
+        self.assertEqual(result.corner_direction, 0)
+
+    def test_thin_floor_seam_is_not_a_corner(self) -> None:
+        image = np.full((240, 320, 3), 210, dtype=np.uint8)
+        cv2.rectangle(image, (150, 0), (205, 239), (60, 60, 60), -1)
+        cv2.line(image, (0, 60), (319, 60), (90, 90, 90), 2)
+        result = self.detector.detect(image)
+        self.assertEqual(result.corner_direction, 0)
+
     def test_blank_and_broad_dark_edge_are_rejected(self) -> None:
         blank = self.detector.detect(self.image)
         self.assertFalse(blank.found)

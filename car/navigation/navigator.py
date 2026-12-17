@@ -1,10 +1,17 @@
 """Run one short line-following attempt from current camera frames."""
 
+from collections import deque
 from dataclasses import dataclass
+from dataclasses import asdict
+import json
+from pathlib import Path
 from time import monotonic, monotonic_ns
 
 
 MAX_FRAME_AGE_SECONDS = 0.25
+CORNER_STEERING_DEGREES = 30.0
+CORNER_TIMEOUT_SECONDS = 3.0
+CORNER_LINE_LOSS_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
@@ -15,31 +22,99 @@ class FollowResult:
 
 
 def follow_line(camera, detector, controller, duration: float, throttle: float,
-                drive=None, report=print) -> FollowResult:
+                drive=None, report=print, debug_dir: Path | None = None) -> FollowResult:
     """Steer while the near black line is visible; stop on any failed frame."""
     started = monotonic()
     frames = 0
+    corner_direction = 0
+    corner_started = 0.0
+    corner_last_visible = 0.0
+    reacquired_frames = 0
+    recent = deque(maxlen=120) if debug_dir is not None else None
     try:
         while monotonic() - started < duration:
             frame = camera.capture_frame()
             frames += 1
             detection = detector.detect(frame.image)
             age = (monotonic_ns() - frame.received_at_ns) / 1e9
+            sample = None
+            if recent is not None:
+                sample = {"frame_id": frame.frame_id, "image": frame.image,
+                          "detection": detection, "age_seconds": age,
+                          "steering_degrees": None}
+                recent.append(sample)
             if age < 0 or age > MAX_FRAME_AGE_SECONDS:
                 report(f"frame {frame.frame_id}: stale ({age:.3f} s); stopped")
                 return FollowResult("stale_frame", frames, monotonic() - started)
             if monotonic() - started >= duration:
                 return FollowResult("duration_complete", frames, monotonic() - started)
-            if not detection.found or not detection.near_visible:
-                report(f"frame {frame.frame_id}: {detection.reason}; stopped")
-                return FollowResult(detection.reason, frames, monotonic() - started)
-            steering = controller.update(detection.offset)
+            hint = detection.corner_direction
+            if corner_direction == 0 and hint != 0:
+                corner_direction = hint
+                corner_started = monotonic()
+                corner_last_visible = corner_started
+                report(f"frame {frame.frame_id}: corner {'right' if hint > 0 else 'left'}; turning")
+            elif corner_direction != 0:
+                if monotonic() - corner_started > CORNER_TIMEOUT_SECONDS:
+                    report(f"frame {frame.frame_id}: corner timeout; stopped")
+                    return FollowResult("corner_timeout", frames, monotonic() - started)
+                if detection.found and detection.near_visible:
+                    corner_last_visible = monotonic()
+                elif monotonic() - corner_last_visible > CORNER_LINE_LOSS_SECONDS:
+                    report(f"frame {frame.frame_id}: corner line lost; stopped")
+                    return FollowResult("corner_line_lost", frames, monotonic() - started)
+                if (hint == 0 and detection.found and detection.near_visible
+                        and abs(detection.offset) < 0.45):
+                    reacquired_frames += 1
+                    if reacquired_frames >= 3:
+                        corner_direction = 0
+                        reacquired_frames = 0
+                        report(f"frame {frame.frame_id}: line reacquired after corner")
+                else:
+                    reacquired_frames = 0
+
+            if corner_direction != 0:
+                steering = corner_direction * CORNER_STEERING_DEGREES
+                commanded_throttle = throttle
+            else:
+                if not detection.found or not detection.near_visible:
+                    report(f"frame {frame.frame_id}: {detection.reason}; stopped")
+                    return FollowResult(detection.reason, frames, monotonic() - started)
+                steering = controller.update(detection.offset)
+                commanded_throttle = throttle
+            if sample is not None:
+                sample["steering_degrees"] = steering
             if drive is not None:
-                drive.command(throttle, steering)
+                drive.command(commanded_throttle, steering)
             if frames == 1 or frames % 5 == 0:
-                report(f"frame {frame.frame_id}: offset={detection.offset:+.2f}, "
-                       f"steering={steering:+.1f} deg")
+                offset_text = "none" if detection.offset is None else f"{detection.offset:+.2f}"
+                report(f"frame {frame.frame_id}: offset={offset_text}, "
+                       f"steering={steering:+.1f} deg, corner={corner_direction}")
         return FollowResult("duration_complete", frames, monotonic() - started)
     finally:
         if drive is not None:
             drive.stop()
+        if recent is not None:
+            _write_debug_frames(debug_dir, recent)
+
+
+def _write_debug_frames(directory: Path, samples) -> None:
+    """Write the recent overlays only after the motor has stopped."""
+    import cv2
+
+    from navigation.camera.line_detector import draw_debug
+
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "results.jsonl").open("w", encoding="utf-8") as log:
+        for sample in samples:
+            name = f"frame_{sample['frame_id']:04d}.jpg"
+            overlay = draw_debug(sample["image"], sample["detection"])
+            bgr = cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR)
+            success, encoded = cv2.imencode(".jpg", bgr)
+            if not success:
+                raise RuntimeError(f"Cannot encode debug image: {name}")
+            (directory / name).write_bytes(encoded.tobytes())
+            record = {key: value for key, value in sample.items()
+                      if key not in {"image", "detection"}}
+            record["detection"] = asdict(sample["detection"])
+            log.write(json.dumps(record, ensure_ascii=False) + "\n")

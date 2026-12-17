@@ -49,6 +49,7 @@ class LineDetection:
     bbox: tuple[int, int, int, int] | None
     roi_top_y: int
     threshold: int
+    corner_direction: int = 0
 
 
 class LineDetector:
@@ -68,7 +69,8 @@ class LineDetector:
 
         height, width = image_rgb.shape[:2]
         roi_top_y = int(height * self.config.roi_top)
-        gray = cv2.cvtColor(image_rgb[roi_top_y:], cv2.COLOR_RGB2GRAY)
+        gray_full = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2GRAY)
+        gray = gray_full[roi_top_y:]
         roi_height = gray.shape[0]
         otsu_threshold, _ = cv2.threshold(
             gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU
@@ -76,6 +78,7 @@ class LineDetector:
         background = float(np.median(gray))
         threshold = max(1, int(min(otsu_threshold, background * self.config.max_dark_ratio)))
         mask = np.where(gray <= threshold, 255, 0).astype(np.uint8)
+        corner_direction = _find_corner_direction(gray_full <= threshold)
 
         count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
         candidates: list[tuple[float, int, tuple[int, int, int, int]]] = []
@@ -100,10 +103,10 @@ class LineDetector:
         candidates.sort(reverse=True)
         if not candidates:
             return LineDetection(False, False, "no_candidate", None, None, None,
-                                 roi_top_y, threshold)
+                                 roi_top_y, threshold, corner_direction)
         if len(candidates) > 1 and candidates[1][0] >= candidates[0][0] * self.config.ambiguity_ratio:
             return LineDetection(False, False, "ambiguous", None, None, None,
-                                 roi_top_y, threshold)
+                                 roi_top_y, threshold, corner_direction)
 
         _, label, bbox = candidates[0]
         _, box_y, _, box_height = bbox
@@ -116,13 +119,38 @@ class LineDetector:
         near_pixels = np.nonzero(labels[sample_top:] == label)[1]
         if near_pixels.size == 0:
             return LineDetection(False, False, "no_near_pixels", None, None, None,
-                                 roi_top_y, threshold)
+                                 roi_top_y, threshold, corner_direction)
         center_x = float(np.median(near_pixels))
         half_width = (width - 1) / 2
         offset = (center_x - half_width) / half_width
         reason = "line" if near_visible else "line_exits_side"
         return LineDetection(True, near_visible, reason, center_x, offset, bbox,
-                             roi_top_y, threshold)
+                             roi_top_y, threshold, corner_direction)
+
+
+def _find_corner_direction(dark: np.ndarray) -> int:
+    """Look for a thick horizontal branch reaching one image side."""
+    height, width = dark.shape
+    counts = dark.sum(axis=1)
+    first = np.argmax(dark, axis=1)
+    last = width - 1 - np.argmax(dark[:, ::-1], axis=1)
+    # A near-vertical tape may touch an image edge for many rows. A corner
+    # branch must span much farther horizontally than the tape itself.
+    substantial = counts >= width * 0.30
+    rows = np.arange(height)
+    search = rows < height * 0.9
+    right = search & substantial & (first > width * 0.5) & (last >= width - 2)
+    left = search & substantial & (last < width * 0.5) & (first <= 1)
+
+    def has_run(matches: np.ndarray) -> bool:
+        return bool(np.any(np.convolve(matches.astype(np.uint8),
+                                      np.ones(5, dtype=np.uint8), mode="valid") >= 5))
+
+    right_corner = has_run(right)
+    left_corner = has_run(left)
+    if right_corner == left_corner:
+        return 0
+    return 1 if right_corner else -1
 
 
 def draw_debug(image_rgb: np.ndarray, result: LineDetection) -> np.ndarray:
@@ -148,6 +176,8 @@ def draw_debug(image_rgb: np.ndarray, result: LineDetection) -> np.ndarray:
         message = f"{result.reason} offset={result.offset:+.2f}"
     else:
         message = result.reason
+    if result.corner_direction:
+        message += " corner=R" if result.corner_direction > 0 else " corner=L"
     if not result.found:
         text_color = (255, 0, 0)
     else:

@@ -54,16 +54,18 @@ class FakeHardwareDrive:
         self.throttle = 0.0
 
 
-def detection(found=True, near_visible=True, offset=0.0, reason="line"):
+def detection(found=True, near_visible=True, offset=0.0, reason="line",
+              corner_direction=0):
     return SimpleNamespace(found=found, near_visible=near_visible,
-                           offset=offset, reason=reason)
+                           offset=offset, reason=reason,
+                           corner_direction=corner_direction)
 
 
 class NavigationTests(unittest.TestCase):
     def test_steering_sign_and_limit(self) -> None:
         controller = SteeringController(kp=60, smoothing=1)
-        self.assertEqual(controller.update(1), 22)
-        self.assertEqual(controller.update(-1), -22)
+        self.assertEqual(controller.update(1), 30)
+        self.assertEqual(controller.update(-1), -30)
         self.assertEqual(controller.update(0), 0)
 
     def test_line_loss_stops_after_one_valid_frame(self) -> None:
@@ -84,6 +86,40 @@ class NavigationTests(unittest.TestCase):
                              SteeringController(), 3, 0.1, drive=drive, report=lambda _: None)
         self.assertEqual(result.reason, "line_exits_side")
         self.assertEqual(drive.commands, [])
+        self.assertGreaterEqual(drive.stops, 1)
+
+    def test_corner_hint_turns_until_line_reacquired(self) -> None:
+        drive = FakeDrive()
+        results = [
+            detection(False, False, None, "no_candidate", corner_direction=1),
+            detection(False, False, None, "no_candidate"),
+            detection(offset=0.2), detection(offset=0.1), detection(offset=0.1),
+            detection(False, False, None, "no_candidate"),
+        ]
+        result = follow_line(FakeCamera(), FakeDetector(*results),
+                             SteeringController(), 3, 0.1,
+                             drive=drive, report=lambda _: None)
+        self.assertEqual(result.reason, "no_candidate")
+        self.assertEqual(drive.commands[0], (0.1, 30.0))
+        self.assertEqual(drive.commands[1], (0.1, 30.0))
+        self.assertGreaterEqual(drive.stops, 1)
+
+    def test_corner_stops_after_line_disappears(self) -> None:
+        class SlowCamera(FakeCamera):
+            def capture_frame(self):
+                sleep(0.28)
+                return super().capture_frame()
+
+        drive = FakeDrive()
+        result = follow_line(
+            SlowCamera(),
+            FakeDetector(detection(False, False, None, "no_candidate", 1),
+                         detection(False, False, None, "no_candidate"),
+                         detection(False, False, None, "no_candidate")),
+            SteeringController(), 3, 0.15, drive=drive, report=lambda _: None,
+        )
+        self.assertEqual(result.reason, "corner_line_lost")
+        self.assertEqual(len(drive.commands), 2)
         self.assertGreaterEqual(drive.stops, 1)
 
     def test_old_frame_stops_before_command(self) -> None:

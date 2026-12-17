@@ -22,13 +22,13 @@ car/
 └── data/raw_images/             採集的影像資料，預設不納入版本控制
 ```
 
-`navigation` 現在可接收 `camera` 偵測到的黑線位置，經簡單比例控制器呼叫 `actuators.DriveController`。`main.py follow-line` 預設只顯示相機判斷；加上 `--drive` 才啟動馬達。這是待實車測試的短時間循跡原型。詳細步驟見 [循跡操作](docs/line_following.md)；MQTT／垃圾收集流程仍待實作。
+`navigation` 現在可接收 `camera` 偵測到的黑線位置與直角提示，經比例控制器呼叫 `actuators.DriveController`。`main.py follow-line` 預設只顯示相機判斷；加上 `--drive` 才啟動馬達。短直線已有實車試跑，尖銳直角尚未成功。詳細紀錄見 [循跡操作](docs/line_following.md)；MQTT／垃圾收集流程仍待實作。
 
 Phase 1 連續取像使用 Raspberry Pi OS 的 `python3-picamera2` 和 `python3-numpy` APT 套件，並透過下方的 `--system-site-packages` 虛擬環境匯入；目前不需在 `requirement.txt` 加入另一份相機套件。若是全新 RPi 且缺少這些套件，可先執行 `sudo apt install python3-picamera2 python3-numpy`。取像與採集指令見 [黑線循跡 Phase 1 文件](docs/line_following.md)。
 
 離線黑線偵測另需 Raspberry Pi OS 的 `python3-opencv`，可在 RPi 執行 `sudo apt install python3-opencv`，再用現有虛擬環境執行 `python -c "import cv2; print(cv2.__version__)"` 檢查。此套件由系統提供，未列入 `requirement.txt`；離線執行方式見 [黑線循跡文件](docs/line_following.md)。
 
-`DriveController` 使用目前已實測的 M4（PCA9685 通道 13／12）與 Servo 7，沿用助教範例的 `0x60`、`50 Hz`、最大 throttle `0.25` 與轉向 `±22°`。應用程式使用 `with DriveController() as drive:`；離開區塊時會停止馬達並置中舵機。使用者已確認 `drive-check` 的正 throttle 使車前進、正 steering 使前輪略向右轉；新循跡入口依此設定，但實際跟線效果仍待測試。
+`DriveController` 使用目前已實測的 M4（PCA9685 通道 13／12）與 Servo 7，沿用助教範例的 `0x60`、`50 Hz` 與最大 throttle `0.25`；正式控制的舵機命令範圍已在實機測試後放寬至 `±30°`。應用程式使用 `with DriveController() as drive:`；離開區塊時會停止馬達並置中舵機。使用者已確認正 throttle 使車前進、正 steering 使前輪右轉；直角賽道仍待完成。
 
 將車輪架空並確認接線與供電後，可在已啟用的虛擬環境執行：
 
@@ -39,7 +39,7 @@ python main.py drive-check --throttle 0.1 --steering 0 --duration 1
 
 這會讓馬達短暫運轉；`--duration` 上限為 5 秒。`python main.py drive-check --throttle 0 --steering 10 --duration 1` 可單獨檢查轉向。這兩個方向已由使用者在車輪架空時確認。
 
-跟線短試跑先將車對準黑線，執行 `python main.py follow-line --duration 3` 查看鏡頭判斷；確認後才用 `python main.py follow-line --drive --duration 3 --throttle 0.10` 移動。`--drive` 模式在失線、近處看不到線、影格過期或控制迴圈停頓時停止馬達；詳細測試順序與參數見 [循跡操作](docs/line_following.md)。
+跟線短試跑先將車對準黑線，執行 `python main.py follow-line --duration 3` 查看鏡頭判斷；確認後才用 `python main.py follow-line --drive --duration 3 --throttle 0.10` 移動。`--debug-dir data/line_debug/試跑名稱` 可在停車後保存最近最多 120 幀供分析。`--drive` 模式在失線、影格過期、角落提示後持續失線或控制迴圈停頓時停止馬達；詳細測試順序與參數見 [循跡操作](docs/line_following.md)。
 
 ## 1. 安裝系統套件並啟用 I²C
 
