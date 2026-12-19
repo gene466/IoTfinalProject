@@ -112,6 +112,27 @@ class NavigationTests(unittest.TestCase):
             first_steering.append(drive.commands[0][1])
         self.assertGreater(first_steering[1], first_steering[0])
 
+    def test_other_line_is_not_followed_after_junction(self) -> None:
+        class BranchDetector:
+            def __init__(self):
+                self.frames = 0
+
+            def detect(self, _image, branch):
+                self.frames += 1
+                if self.frames == 1:
+                    return detection(reason="y_junction", branch_heading_offset=-0.5,
+                                     junction_y=80)
+                return detection(offset=0.7, reason="line")
+
+        drive = FakeDrive()
+        result = follow_line(FakeCamera(), BranchDetector(),
+                             SteeringController(kp=30), 1, 0.1, drive=drive,
+                             report=lambda _: None, branch="left")
+        self.assertEqual(result.reason, "selected_branch_lost")
+        self.assertEqual(len(drive.commands), 1)
+        self.assertLess(drive.commands[0][1], 0)
+        self.assertGreaterEqual(drive.stops, 1)
+
     def test_line_loss_stops_after_one_valid_frame(self) -> None:
         drive = FakeDrive()
         result = follow_line(FakeCamera(),

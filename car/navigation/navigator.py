@@ -32,6 +32,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
     corner_started = 0.0
     corner_last_visible = 0.0
     reacquired_frames = 0
+    branch_seen = False
     recent = deque(maxlen=120) if debug_dir is not None else None
     try:
         while monotonic() - started < duration:
@@ -51,6 +52,8 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 return FollowResult("stale_frame", frames, monotonic() - started)
             if monotonic() - started >= duration:
                 return FollowResult("duration_complete", frames, monotonic() - started)
+            if branch is not None and detection.reason == "y_junction":
+                branch_seen = True
             hint = detection.corner_direction if branch is None else 0
             if (corner_direction == 0 and hint != 0
                     and detection.found and detection.near_visible):
@@ -86,11 +89,17 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 if not detection.found or not detection.near_visible:
                     report(f"frame {frame.frame_id}: {detection.reason}; stopped")
                     return FollowResult(detection.reason, frames, monotonic() - started)
+                if branch_seen and detection.reason == "line":
+                    report(f"frame {frame.frame_id}: selected branch lost; stopped")
+                    return FollowResult("selected_branch_lost", frames,
+                                        monotonic() - started)
                 target_offset = detection.offset
                 if branch is not None and detection.reason == "y_junction":
                     frame_height = frame.image.shape[0]
                     proximity = detection.junction_y / frame_height
-                    target_offset += 2.0 * proximity * detection.branch_heading_offset
+                    # The camera sees the fork ahead of the front wheels. Start
+                    # following its direction as soon as both arms are reliable.
+                    target_offset += (1.2 + 0.8 * proximity) * detection.branch_heading_offset
                 elif branch is not None and detection.branch_heading_offset is not None:
                     target_offset += 0.7 * detection.branch_heading_offset
                 target_offset = max(-1.0, min(1.0, target_offset))
