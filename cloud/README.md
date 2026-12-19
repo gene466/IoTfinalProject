@@ -1,0 +1,53 @@
+# 智慧清運 Cloud
+
+本目錄獨立於 Flutter。所有指令在專案根目錄 IoTfinalProject 執行，AWS 操作則在 CloudShell 執行。初版支援手動派車，手機 UI 仍使用模擬資料。
+
+## 第一次部署到 AWS
+
+1. 在 AWS Console 選擇課程允許且支援本專案服務的區域，整組使用同一區域。確認帳號可建立 IAM 角色、Lambda、IoT Core、DynamoDB、Cognito、HTTP API、CloudWatch Logs 與 EventBridge。若課程帳號禁止建立角色，先確認可用的既有角色。資源可能計費，請先設定預算提醒。
+2. 開啟 AWS CloudShell，從 Actions → Upload file 分別上傳本機 cloud/stack.json 和 cloud/smoke.py。不要上傳憑證。以下指令取得該區域的 IoT 主機並建立或更新 smartwaste 堆疊。每個帳號和區域只部署一份，避免多組規則監聽相同 topic。
+
+```bash
+HOST=$(aws iot describe-endpoint --endpoint-type iot:Data-ATS --query endpointAddress --output text)
+aws cloudformation deploy --stack-name smartwaste --template-file stack.json --parameter-overrides IotHost="$HOST" --capabilities CAPABILITY_IAM
+aws cloudformation describe-stacks --stack-name smartwaste --query 'Stacks[0].Outputs' --output table
+```
+
+3. 部署成功後，在尚未接上設備的測試環境執行以下指令。測試先確認未授權請求回傳 401，建立臨時 Cognito 使用者、登入、查詢小車，並透過 MQTT 寫入一筆 bin01 的 85% 模擬資料。成功時可看到兩行 PASS。測試不會呼叫派車 API，結束時會嘗試刪除臨時帳號。模擬資料會留在資料表，直到下次設備回報覆寫。若中斷請檢查 Cognito 是否有殘留的 check- 帳號。
+
+```bash
+python3 smoke.py
+```
+
+4. 實機串接時，在 AWS IoT Core 為 bin01、bin02、car01 建立各自的 Thing 和啟用的 X.509 憑證。為各憑證附加堆疊 Outputs 中同名的 bin01Policy、bin02Policy、car01Policy。將 IoT 主機、對應憑證、私鑰和 Amazon Root CA 1 安全交給各設備負責人，Client ID 使用對應名稱。私鑰僅存放於相應設備的安全位置，不要提交 Git 或傳到聊天。
+5. 之後 App 串接需要 Outputs 的 ApiUrl、UserPoolId、ClientId 及區域。此使用者集區僅允許管理者建立使用者。測試登入時用 Cognito 建立專用帳號，API 使用 Authorization Bearer JWT。已允許 http://localhost:5050 和 http://127.0.0.1:5050 的 GET 查詢。Grove 實測流程請看 [垃圾桶操作手冊](../trashcan/README.md)。
+
+如部署失敗，查看 CloudFormation → smartwaste → Events 的第一筆 CREATE_FAILED 或 UPDATE_FAILED 原因。移除堆疊前，先從憑證卸下堆疊建立的 IoT 政策。兩張資料表採 Retain，刪除堆疊會保留資料表並可能持續計費。
+
+## 本機測試與更新
+
+Python 3.11 以上，PowerShell。build.py 只使用標準函式庫，將 backend.py 內嵌到三個 Lambda。每次修改後重新產生 stack.json，再上傳並重跑部署指令。不要手改產物。
+
+```powershell
+python -m venv cloud/.venv
+cloud/.venv/Scripts/python -m pip install -r cloud/requirements-test.txt
+$env:AWS_DEFAULT_REGION = "us-east-1"
+python cloud/build.py
+cloud/.venv/Scripts/python -m unittest discover -s cloud -v
+cloud/.venv/Scripts/cfn-lint.exe cloud/stack.json
+```
+
+## 與 Edge 的約定
+
+沿用[架構文件](../iot_final_project/ARCHITECTURE.md)的 JSON，設備時間使用同步的 UTC。預設小車 car01、垃圾桶 bin01 和 bin02。建議每 5 至 10 秒回報，超過 30 秒視為離線。
+
+| MQTT topic | 用途 |
+| --- | --- |
+| smartwaste/bins/{bin_id}/status | 垃圾桶回報容量，80% 起標示 full |
+| smartwaste/car/car01/status | 小車回報 status、task_id、location 和 battery_level。無電量感測時可傳 null |
+| smartwaste/car/car01/command | 小車訂閱指令，依 task_id 去重且拒絕過期指令 |
+| smartwaste/tasks/events | 小車回報 accepted、in_progress、completed 或 failed |
+
+GET /bins、GET /vehicle 和 GET /tasks/{task_id} 查詢狀態。POST /collect 接收 {"bin_id":"bin01"}。首次受理回傳 202，僅代表 requested。重試同一次請求務必沿用 Idempotency-Key，命中既有任務時回傳 200。503 delivery_uncertain 附 task_id，應查詢任務。
+
+手動派車允許未滿的桶。電量低於 20% 拒絕派車。電量未知時允許提出要求，由小車確認。等待確認超過 30 秒或執行中 10 分鐘無進度，下一次每分鐘排程會標為 failed。任務結束後須收到更新的 idle 且 task_id 為 null 的回報才能再派車。雲端逾時不代表實體車已停止。
