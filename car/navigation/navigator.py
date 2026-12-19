@@ -42,10 +42,21 @@ class FollowResult:
     elapsed_seconds: float
 
 
+@dataclass(frozen=True)
+class RouteStep:
+    received_ns: int
+    steering: float
+    throttle: float
+    junction: bool
+    offset: float
+    heading: float
+
+
 def follow_line(camera, detector, controller, duration: float, throttle: float,
                 drive=None, report=print, debug_dir: Path | None = None,
                 corner_line_loss_seconds: float = CORNER_LINE_LOSS_SECONDS,
-                branch: str | None = None, panel=None, left_turn_scale: float = 1.15) -> FollowResult:
+                branch: str | None = None, panel=None, left_turn_scale: float = 1.15,
+                route=None) -> FollowResult:
     """Steer while the near black line is visible; stop on any failed frame."""
     started = monotonic()
     frames = 0
@@ -131,6 +142,12 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                         report(f"frame {frame.frame_id}: selected branch lost; stopped")
                         return FollowResult("selected_branch_lost", frames,
                                             monotonic() - started)
+                    # For a return run leave a visible segment for the front
+                    # camera instead of driving until all evidence disappears.
+                    if (route is not None and settling and detection.bbox[3] <= frame.height * 0.35
+                            and abs(detection.offset) < 0.35
+                            and abs(detection.path_heading_degrees) <= 15):
+                        return FollowResult("short_line", frames, monotonic() - started)
                 virtual_line_offset = getattr(detection, "path_offset", None)
                 if virtual_line_offset is None:
                     if branch is not None and detection.reason != "line":
@@ -189,6 +206,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     turn_fraction = min(1.0, abs(steering) / 20.0)
                     commanded_throttle -= (throttle - turn_throttle) * turn_fraction
             if sample is not None:
+                sample["branch"] = branch
                 sample["exit_tracking"] = settling
                 sample["steering_degrees"] = steering
                 sample["commanded_throttle"] = commanded_throttle
@@ -196,6 +214,11 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                                                  if corner_direction == 0 else None)
             if drive is not None:
                 drive.command(commanded_throttle, steering)
+            if route is not None:
+                route.append(RouteStep(
+                    frame.received_at_ns, steering, commanded_throttle,
+                    detection.reason == "y_junction", detection.offset,
+                    detection.path_heading_degrees))
             if panel is not None:
                 panel.submit(frame.received_at_ns, sample)
                 sample = None

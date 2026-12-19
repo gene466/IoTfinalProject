@@ -32,6 +32,7 @@ dd{margin:7px 0;overflow-wrap:anywhere}footer{border-top:1px solid #304054;paddi
 </div>
 </section>
 <dl>
+<div><dt>行駛階段</dt><dd id="phase">—</dd></div>
 <div><dt>辨識結果</dt><dd id="reason">—</dd></div>
 <div><dt>近端可見</dt><dd id="near">—</dd></div>
 <div><dt>灰階門檻</dt><dd id="threshold">—</dd></div>
@@ -60,6 +61,7 @@ async function show(index) {
   seek.value = index
   el('position').textContent = (index+1) + ' / ' + (+seek.max+1)
   const d = info.detection
+  el('phase').textContent = info.reverse ? '倒車 · 對正 ' + info.aligned_frames + '/3' : '去程'
   el('reason').textContent = d.reason
   el('near').textContent = d.near_visible ? '是' : '否'
   el('threshold').textContent = d.threshold

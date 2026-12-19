@@ -1,0 +1,156 @@
+"""Offline reverse driving with synthetic frames and a deterministic clock."""
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import cv2
+import numpy as np
+
+from navigation.controller import SteeringController
+from navigation.camera.line_detector import LineDetector
+from navigation.navigator import RouteStep, follow_line
+from navigation.reverse import ReturnPath, ReverseDetector, load_route, reverse_to_y
+
+
+def tape(y=0, center=122, end=122):
+    image = np.full((240, 320, 3), 225, np.uint8)
+    cv2.line(image, (center, 239), (end, y), (20, 20, 20), 24)
+    return image
+
+
+def fork(y=135, center=122, end=122):
+    image = tape(y, center, end)
+    for sign in (-1, 1):
+        cv2.line(image, (end, y), (end + sign * int(y * 0.65), 0), (20, 20, 20), 24)
+    return image
+
+
+def route(side=1):
+    return ReturnPath([RouteStep(i * 100_000_000, side * (20 - i), 0.10,
+                            i < 3, 0.0, 0.0) for i in range(10)], 0.10)
+
+
+class Run:
+    def __init__(self, images, age=0):
+        self.images = iter(images)
+        self.age = age
+        self.frame = 0
+        self.commands = []
+        self.samples = []
+        self.stopped = False
+
+    def capture_frame(self):
+        self.frame += 1
+        return SimpleNamespace(frame_id=self.frame, image=next(self.images), height=240,
+                               received_at_ns=self.frame * 100_000_000 - int(self.age * 1e9))
+
+    def command(self, throttle, steering):
+        self.commands.append((throttle, steering))
+        self.stopped = False
+
+    def stop(self):
+        self.stopped = True
+
+    def submit(self, timestamp, sample):
+        self.samples.append(sample)
+
+    def run(self, branch="right", duration=5):
+        with patch("navigation.reverse.monotonic", lambda: self.frame / 10), \
+                patch("navigation.reverse.monotonic_ns", lambda: self.frame * 100_000_000):
+            return reverse_to_y(self, ReverseDetector(), route(1 if branch == "right" else -1),
+                                branch, duration, drive=self, panel=self,
+                                report=lambda _: None)
+
+
+class ReverseTests(unittest.TestCase):
+    def test_round_trip_keeps_visible_endpoint_and_retraces_recorded_commands(self):
+        for branch in ("left", "right"):
+            car = Run([fork()] + [tape()] * 4 + [tape(180), tape(180), tape(), fork(210)]
+                      + [fork()] * 3)
+            steps = []
+            with patch("navigation.navigator.monotonic", lambda: car.frame / 10), \
+                    patch("navigation.navigator.monotonic_ns", lambda: car.frame * 100_000_000):
+                out = follow_line(car, LineDetector(), SteeringController(kp=30, kd=0.6),
+                                  5, 0.15, drive=car, branch=branch, route=steps,
+                                  report=lambda _: None)
+            self.assertEqual(out.reason, "short_line")
+            self.assertTrue(car.stopped)
+            self.assertEqual(len(steps), len(car.commands))
+            with patch("navigation.reverse.monotonic", lambda: car.frame / 10), \
+                    patch("navigation.reverse.monotonic_ns", lambda: car.frame * 100_000_000):
+                back = reverse_to_y(car, ReverseDetector(), ReturnPath(steps, 0.1),
+                                    branch, 5, drive=car, report=lambda _: None)
+            self.assertEqual(back.reason, "returned_to_y")
+            self.assertTrue(car.stopped)
+            self.assertTrue(all(t < 0 for t, _ in car.commands[len(steps):]))
+
+    def test_replay_both_branches_and_stop_on_aligned_stem(self):
+        for branch, sign in (("left", -1), ("right", 1)):
+            run = Run([tape(220), tape(), fork(210)] + [fork()] * 3)
+            result = run.run(branch)
+            self.assertEqual(result.reason, "returned_to_y")
+            self.assertEqual(result.frames, 6)
+            self.assertTrue(run.stopped)
+            self.assertEqual(len(run.commands), 3)
+            self.assertEqual(run.commands[0], (-0.10, 11 * sign))
+            self.assertTrue(all(t < 0 and s * sign > 0 for t, s in run.commands))
+            self.assertEqual(run.samples[-1]["aligned_frames"], 3)
+
+    def test_off_center_and_angled_stems_need_correction(self):
+        run = Run([fork(center=160, end=160), fork(center=122, end=152)] + [fork()] * 3)
+        self.assertEqual(run.run().reason, "returned_to_y")
+        self.assertEqual(len(run.commands), 2)
+        self.assertGreater(run.commands[0][1], 0)
+        self.assertLess(run.commands[1][1], 0)
+
+    def test_alignment_needs_consecutive_frames(self):
+        run = Run([fork(), fork(), fork(center=142, end=142)] + [fork()] * 3)
+        self.assertEqual(run.run().frames, 6)
+        self.assertTrue(run.stopped)
+
+    def test_parallel_stripes_do_not_confirm_arrival(self):
+        image = tape(120)
+        image[:90, 30:50] = 20
+        image[:90, 190:210] = 20
+        self.assertNotEqual(ReverseDetector().detect(image, "right").reason, "reverse_stem")
+
+    def test_camera_loss_timeout_and_exhaustion_stop(self):
+        blank = np.full((240, 320, 3), 225, np.uint8)
+        for run, reason in [(Run([blank]), "no_candidate"),
+                            (Run([tape()], age=0.3), "stale_frame"),
+                            (Run([fork(), tape()]), "stem_lost"),
+                            (Run([tape()] * 15), "route_exhausted"),
+                            (Run([fork(center=160, end=160)] * 20), "alignment_timeout")]:
+            self.assertEqual(run.run().reason, reason)
+            self.assertTrue(run.stopped)
+            self.assertIsNone(run.samples[-1]["steering_degrees"])
+        run = Run([tape()] * 5)
+        self.assertEqual(run.run(duration=0.25).reason, "reverse_timeout")
+        self.assertTrue(run.stopped)
+
+    def test_camera_exception_stops_motor(self):
+        run = Run([tape()])
+        with self.assertRaises(StopIteration):
+            run.run()
+        self.assertTrue(run.stopped)
+
+    def test_read_old_panel_and_reject_invalid_paths(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            rows = [dict(received_ns=i * 100_000_000, steering_degrees=12-i,
+                         commanded_throttle=0.1, detection=dict(
+                             reason="y_junction" if i == 1 else "line",
+                             offset=0, path_heading_degrees=0)) for i in range(5)]
+            (folder / "frames.jsonl").write_text("\n".join(map(json.dumps, rows)))
+            steps = load_route(folder, "right")
+            path = ReturnPath(steps, 0.1, time_scale=1.5)
+            self.assertEqual(path.at(0.12).steering, 8)
+            self.assertEqual(path.at(0.16).steering, 9)
+            self.assertIsNone(path.at(0.7))
+            for invalid in (steps[2:], steps[::-1], steps + [steps[-1]]):
+                with self.assertRaises(ValueError):
+                    ReturnPath(invalid, 0.10)
