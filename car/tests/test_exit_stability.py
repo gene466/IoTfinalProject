@@ -47,6 +47,7 @@ class DelayedCar:
             reason=reason, found=True, near_visible=0 <= center < 320,
             offset=max(-1, min(1, near)), center_x=center, path_offset=max(-1, min(1, far)),
             single_track=True, junction_y=150, corner_direction=0,
+            branch_heading_offset=far - near,
             path_heading_degrees=degrees(atan((far - near) * 1.6)),
         )
 

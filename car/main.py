@@ -42,7 +42,7 @@ def follow_line_command(args) -> int:
                                  args.throttle, drive=guarded_drive, panel=panel,
                                  debug_dir=args.debug_dir,
                                  corner_line_loss_seconds=args.corner_line_loss_seconds,
-                                 branch=args.branch)
+                                 branch=args.branch, left_turn_scale=args.left_turn_scale)
         if panel:
             print(f"Stopped: {result.reason}")
             panel.finish(result.reason)
@@ -67,6 +67,8 @@ def main() -> int:
     follow.add_argument("--drive", action="store_true", help="enable motor and steering")
     follow.add_argument("--branch", choices=("left", "right"),
                         help="select a branch when the camera sees a Y junction")
+    follow.add_argument("--left-turn-scale", type=float, default=1.15,
+                        help="left fork entry multiplier only (0.8 to 1.5, default 1.15)")
     follow.add_argument("--duration", type=float, default=3.0, help="seconds, at most 10")
     follow.add_argument("--throttle", type=float, default=0.10,
                         help="forward throttle when --drive is set, 0.09 to 0.15")
@@ -88,6 +90,8 @@ def main() -> int:
         return 0
 
     if args.command == "follow-line":
+        if not 0.8 <= args.left_turn_scale <= 1.5:
+            parser.error("--left-turn-scale must be between 0.8 and 1.5")
         if args.panel and not 1 <= args.panel_port <= 65535:
             parser.error("--panel-port must be between 1 and 65535")
         if not isfinite(args.duration) or not 0 < args.duration <= 10:

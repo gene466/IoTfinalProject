@@ -228,10 +228,13 @@ def _find_y_junction(mask: np.ndarray, roi_top_y: int, width: int, height: int,
         return None
     # Use the farthest reliable rows for a heading estimate, while the stem
     # remains the near-position reference for straight-line correction.
-    far_rows = split_rows[:max(5, len(split_rows) // 3)]
+    # Five split rows are enough to accept a fork. Do not use the very
+    # same rows for both endpoints (zero vertical span).
+    group_size = 2 if len(split_rows) == 5 else max(5, len(split_rows) // 3)
+    far_rows = split_rows[:group_size]
     selected = 1 if branch == "left" else 2
     target_x = float(np.median([row[selected] for row in far_rows]))
-    near_rows = split_rows[-max(5, len(split_rows) // 3):]
+    near_rows = split_rows[-group_size:]
     path = _path_geometry(
         float(np.median([row[0] for row in far_rows])), target_x,
         float(np.median([row[0] for row in near_rows])),

@@ -18,6 +18,23 @@ BRANCH_THROTTLE_LIMIT = 0.10
 ALIGNMENT_DEGREES = 10.0
 
 
+def _left_entry_offset(detection, control_offset, scale):
+    """Keep a right-shifted stem from cancelling a confirmed left arm."""
+    heading = detection.path_heading_degrees
+    arm = detection.branch_heading_offset
+    if heading is None or heading >= -ALIGNMENT_DEGREES or arm is None or arm >= 0:
+        return control_offset
+    # Both offsets share the same calibrated reference. Subtracting them
+    # measures the turn relative to the visible stem (or near arm).
+    relative = detection.path_offset - detection.offset
+    if relative >= 0:
+        return control_offset
+    # Fade out as the arm straightens, leaving ordinary recentering intact.
+    weight = min(1.0, (-heading - ALIGNMENT_DEGREES) / 20.0)
+    target = max(-1.0, min(detection.path_offset, relative) * scale)
+    return control_offset + weight * (target - control_offset)
+
+
 @dataclass(frozen=True)
 class FollowResult:
     reason: str
@@ -28,7 +45,7 @@ class FollowResult:
 def follow_line(camera, detector, controller, duration: float, throttle: float,
                 drive=None, report=print, debug_dir: Path | None = None,
                 corner_line_loss_seconds: float = CORNER_LINE_LOSS_SECONDS,
-                branch: str | None = None, panel=None) -> FollowResult:
+                branch: str | None = None, panel=None, left_turn_scale: float = 1.15) -> FollowResult:
     """Steer while the near black line is visible; stop on any failed frame."""
     started = monotonic()
     frames = 0
@@ -143,6 +160,10 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 elif not exiting:
                     aligned_frames = 0
                     settling = False
+                if (branch == "left" and branch_seen and not settling and not branch_complete
+                        and detection.reason in ("y_junction", "selected_branch")):
+                    virtual_line_offset = _left_entry_offset(
+                        detection, virtual_line_offset, left_turn_scale)
                 steering = controller.update(virtual_line_offset, dt=dt, unwind=exiting,
                                              tracking=settling)
                 if aligned_frames >= 3:
