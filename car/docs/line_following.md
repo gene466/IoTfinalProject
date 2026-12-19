@@ -72,9 +72,9 @@ python -c "import cv2; print(cv2.__version__)"
 python -m navigation.camera.tools.inspect_line --input data/raw_images
 ```
 
-工具會讀取資料集中的 JPG，將帶有 ROI、影像中心、偵測框與偏移量的 overlay 寫到 `data/line_debug/`，逐張結果寫到 `data/line_debug/results.jsonl`。該目錄已排除版本控制。`--input` 也可指定單張 JPG；`--roi-top 0.45` 可調整偵測區域的上邊界，數值為影像高度比例。
+工具會讀取資料集中的 JPG，將帶有 ROI、校準零點、偵測框與偏移量的 overlay 寫到 `data/line_debug/`，逐張結果寫到 `data/line_debug/results.jsonl`。該目錄已排除版本控制。`--input` 也可指定單張 JPG；`--roi-top 0.45` 可調整偵測區域的上邊界，數值為影像高度比例。
 
-目前偵測器以影像下方 ROI 的灰階亮度、Otsu 閾值與背景對比上限產生黑色遮罩，再選取狹長且連續的候選區域。`offset` 以畫面中心為 0，負值表示線在**影像左側**，正值表示線在**影像右側**。`found` 只表示影像中找到候選線；`near_visible=false` 或 `reason=line_exits_side` 表示它已從側邊離開畫面，近處無線可用，未來控制流程不得直接把這個位置當成安全的循跡命令。沒有候選線或多個相近候選線時會回報失敗原因。
+目前偵測器以影像下方 ROI 的灰階亮度、Otsu 閾值與背景對比上限產生黑色遮罩，再選取狹長且連續的候選區域。2026-12-19 相機位置調整後，以新拍的置中樣本校準 `offset` 零點至 320 像素影像的 x=122；負值表示線在校準零點左側，正值表示在右側。這批照片的舊 offset 分別為左約 -0.511、中 -0.235、右 +0.066；校準後約為左 -0.276、中 0、右 +0.301。`found` 只表示影像中找到候選線；`near_visible=false` 或 `reason=line_exits_side` 表示它已從側邊離開畫面，近處無線可用，未來控制流程不得直接把這個位置當成安全的循跡命令。沒有候選線或多個相近候選線時會回報失敗原因。
 
 實拍照片的置中與偏右回報正確方向；偏左回報 `line_exits_side` 與負偏移；失線照片回報 `no_candidate`。RPi 已能即時處理影格並做短時間實車試跑。樣本仍不足以計算可靠辨識率；光照與雜物測試留待基本轉彎成功後。
 

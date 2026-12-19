@@ -14,6 +14,8 @@ import numpy as np
 @dataclass(frozen=True)
 class DetectorConfig:
     roi_top: float = 0.45
+    # The centered tape in the 2026-12-19 camera samples is at x=122 of 320.
+    reference_x_fraction: float = 122 / 319
     max_dark_ratio: float = 0.65
     min_height_ratio: float = 0.45
     max_mean_width_ratio: float = 0.25
@@ -25,6 +27,7 @@ class DetectorConfig:
     def __post_init__(self) -> None:
         for name in (
             "roi_top",
+            "reference_x_fraction",
             "max_dark_ratio",
             "min_height_ratio",
             "max_mean_width_ratio",
@@ -85,11 +88,13 @@ class LineDetector:
                 raise ValueError("branch must be left or right")
             full_mask = gray_full <= threshold
             junction = _find_y_junction(full_mask, roi_top_y, width, height,
-                                        threshold, branch)
+                                        threshold, branch,
+                                        self.config.reference_x_fraction)
             if junction is not None:
                 return junction
             path = _track_selected_branch(full_mask, roi_top_y, width, height,
-                                          threshold, branch)
+                                          threshold, branch,
+                                          self.config.reference_x_fraction)
             if path is not None:
                 return path
         far_threshold = max(threshold, int(background * 0.55))
@@ -137,8 +142,7 @@ class LineDetector:
             return LineDetection(False, False, "no_near_pixels", None, None, None,
                                  roi_top_y, threshold, corner_direction)
         center_x = float(np.median(near_pixels))
-        half_width = (width - 1) / 2
-        offset = (center_x - half_width) / half_width
+        offset = _line_offset(center_x, width, self.config.reference_x_fraction)
         reason = "line" if near_visible else "line_exits_side"
         return LineDetection(True, near_visible, reason, center_x, offset, bbox,
                              roi_top_y, threshold, corner_direction)
@@ -152,8 +156,15 @@ def _dark_runs(row: np.ndarray, minimum_width: int) -> list[tuple[int, int]]:
             if end - start >= minimum_width]
 
 
+def _line_offset(center_x: float, width: int, reference_x_fraction: float) -> float:
+    half_width = (width - 1) / 2
+    reference_x = (width - 1) * reference_x_fraction
+    return max(-1.0, min(1.0, (center_x - reference_x) / half_width))
+
+
 def _find_y_junction(mask: np.ndarray, roi_top_y: int, width: int, height: int,
-                     threshold: int, branch: str) -> LineDetection | None:
+                     threshold: int, branch: str,
+                     reference_x_fraction: float) -> LineDetection | None:
     """Find two distant arms that converge on one visible near stem."""
     minimum_width = max(5, int(width * 0.025))
     near_centers = []
@@ -194,7 +205,7 @@ def _find_y_junction(mask: np.ndarray, roi_top_y: int, width: int, height: int,
     half_width = (width - 1) / 2
     return LineDetection(
         True, True, "y_junction", near_center,
-        (near_center - half_width) / half_width,
+        _line_offset(near_center, width, reference_x_fraction),
         (int(near_center - near_width / 2), split_rows[-1][0],
          int(near_width), height - split_rows[-1][0]),
         roi_top_y, threshold, 0,
@@ -204,7 +215,8 @@ def _find_y_junction(mask: np.ndarray, roi_top_y: int, width: int, height: int,
 
 def _track_selected_branch(mask: np.ndarray, roi_top_y: int, width: int,
                            height: int, threshold: int,
-                           branch: str) -> LineDetection | None:
+                           branch: str,
+                           reference_x_fraction: float) -> LineDetection | None:
     """Follow the chosen diagonal after the Y's stem leaves the camera view."""
     points = []
     minimum_width = max(5, int(width * 0.025))
@@ -227,7 +239,7 @@ def _track_selected_branch(mask: np.ndarray, roi_top_y: int, width: int,
     half_width = (width - 1) / 2
     return LineDetection(
         True, True, "selected_branch", near_x,
-        (near_x - half_width) / half_width,
+        _line_offset(near_x, width, reference_x_fraction),
         (int(min(x for _, x in points)), min(y for y, _ in points),
          int(max(x for _, x in points) - min(x for _, x in points) + 1),
          max(y for y, _ in points) - min(y for y, _ in points) + 1),
@@ -276,15 +288,17 @@ def _find_corner_direction(dark: np.ndarray) -> int:
     return 1 if right_corner else -1
 
 
-def draw_debug(image_rgb: np.ndarray, result: LineDetection) -> np.ndarray:
-    """Return an RGB overlay showing the ROI, image center, and detection."""
+def draw_debug(image_rgb: np.ndarray, result: LineDetection,
+               reference_x_fraction: float = DetectorConfig.reference_x_fraction) -> np.ndarray:
+    """Return an RGB overlay showing the ROI, steering reference, and detection."""
     overlay = image_rgb.copy()
     height, width = overlay.shape[:2]
     cv2.line(
         overlay, (0, result.roi_top_y), (width - 1, result.roi_top_y), (0, 255, 255), 1
     )
     cv2.line(
-        overlay, (width // 2, result.roi_top_y), (width // 2, height - 1),
+        overlay, (round((width - 1) * reference_x_fraction), result.roi_top_y),
+        (round((width - 1) * reference_x_fraction), height - 1),
         (0, 255, 255), 1
     )
     if result.found:

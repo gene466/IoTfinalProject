@@ -5,12 +5,12 @@ import unittest
 import cv2
 import numpy as np
 
-from navigation.camera.line_detector import LineDetector
+from navigation.camera.line_detector import DetectorConfig, LineDetector
 
 
 class LineDetectorTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.detector = LineDetector()
+        self.detector = LineDetector(DetectorConfig(reference_x_fraction=0.5))
         self.image = np.full((240, 320, 3), 180, dtype=np.uint8)
         self.image[:80] = 65  # A dark paper edge above the detection region.
 
@@ -27,6 +27,18 @@ class LineDetectorTests(unittest.TestCase):
         result = self.detector.detect(right)
         self.assertTrue(result.found)
         self.assertGreater(result.offset, 0.5)
+
+    def test_calibrated_camera_reference_has_signed_offsets(self) -> None:
+        detector = LineDetector()
+        for x, lower, upper in ((78, -0.30, -0.25),
+                                (122, -0.02, 0.02),
+                                (170, 0.28, 0.32)):
+            image = self.image.copy()
+            cv2.line(image, (x, 85), (x, 239), (25, 25, 25), 3)
+            result = detector.detect(image)
+            self.assertTrue(result.near_visible)
+            self.assertGreater(result.offset, lower)
+            self.assertLess(result.offset, upper)
 
     def test_line_exiting_side_is_detected_but_not_near(self) -> None:
         image = self.image.copy()
