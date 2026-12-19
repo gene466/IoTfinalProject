@@ -6,6 +6,7 @@ This module only reports image measurements. It never controls the car.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import atan, degrees
 
 import cv2
 import numpy as np
@@ -55,6 +56,10 @@ class LineDetection:
     corner_direction: int = 0
     branch_heading_offset: float | None = None
     junction_y: int | None = None
+    path_line: tuple[float, float, float, float] | None = None
+    path_target: tuple[float, float] | None = None
+    path_heading_degrees: float | None = None
+    path_offset: float | None = None
 
 
 class LineDetector:
@@ -143,9 +148,20 @@ class LineDetector:
                                  roi_top_y, threshold, corner_direction)
         center_x = float(np.median(near_pixels))
         offset = _line_offset(center_x, width, self.config.reference_x_fraction)
+        pixel_y, pixel_x = np.nonzero(labels == label)
+        far_limit, near_limit = np.quantile(pixel_y, (0.25, 0.75))
+        path = _path_geometry(
+            float(np.median(pixel_y[pixel_y <= far_limit]) + roi_top_y),
+            float(np.median(pixel_x[pixel_y <= far_limit])),
+            float(np.median(pixel_y[pixel_y >= near_limit]) + roi_top_y),
+            float(np.median(pixel_x[pixel_y >= near_limit])),
+            height * 0.5, width, height, self.config.reference_x_fraction,
+        )
         reason = "line" if near_visible else "line_exits_side"
         return LineDetection(True, near_visible, reason, center_x, offset, bbox,
-                             roi_top_y, threshold, corner_direction)
+                             roi_top_y, threshold, corner_direction,
+                             path_line=path[0], path_target=path[1],
+                             path_heading_degrees=path[2], path_offset=path[3])
 
 
 def _dark_runs(row: np.ndarray, minimum_width: int) -> list[tuple[int, int]]:
@@ -160,6 +176,18 @@ def _line_offset(center_x: float, width: int, reference_x_fraction: float) -> fl
     half_width = (width - 1) / 2
     reference_x = (width - 1) * reference_x_fraction
     return max(-1.0, min(1.0, (center_x - reference_x) / half_width))
+
+
+def _path_geometry(far_y: float, far_x: float, near_y: float, near_x: float,
+                   target_y: float, width: int, height: int,
+                   reference_x_fraction: float):
+    slope = (near_x - far_x) / (near_y - far_y)
+    top_x = far_x - slope * far_y
+    bottom_x = far_x + slope * (height - 1 - far_y)
+    target_x = far_x + slope * (target_y - far_y)
+    return ((top_x, 0.0, bottom_x, float(height - 1)),
+            (target_x, target_y), degrees(atan(-slope)),
+            _line_offset(target_x, width, reference_x_fraction))
 
 
 def _find_y_junction(mask: np.ndarray, roi_top_y: int, width: int, height: int,
@@ -195,13 +223,21 @@ def _find_y_junction(mask: np.ndarray, roi_top_y: int, width: int, height: int,
             continue
         split_rows.append((y, (left[0] + left[1] - 1) / 2,
                            (right[0] + right[1] - 1) / 2))
-    if len(split_rows) < 5 or split_rows[-1][0] < height * 0.08:
+    if len(split_rows) < 5 or split_rows[-1][0] < height * 0.04:
         return None
     # Use the farthest reliable rows for a heading estimate, while the stem
     # remains the near-position reference for straight-line correction.
     far_rows = split_rows[:max(5, len(split_rows) // 3)]
     selected = 1 if branch == "left" else 2
     target_x = float(np.median([row[selected] for row in far_rows]))
+    near_rows = split_rows[-max(5, len(split_rows) // 3):]
+    path = _path_geometry(
+        float(np.median([row[0] for row in far_rows])), target_x,
+        float(np.median([row[0] for row in near_rows])),
+        float(np.median([row[selected] for row in near_rows])),
+        max(0.0, split_rows[-1][0] - height * 0.4),
+        width, height, reference_x_fraction,
+    )
     half_width = (width - 1) / 2
     return LineDetection(
         True, True, "y_junction", near_center,
@@ -210,6 +246,8 @@ def _find_y_junction(mask: np.ndarray, roi_top_y: int, width: int, height: int,
          int(near_width), height - split_rows[-1][0]),
         roi_top_y, threshold, 0,
         (target_x - near_center) / half_width, split_rows[-1][0],
+        path_line=path[0], path_target=path[1],
+        path_heading_degrees=path[2], path_offset=path[3],
     )
 
 
@@ -247,6 +285,11 @@ def _track_selected_branch(mask: np.ndarray, roi_top_y: int, width: int,
     if side * (far_x - near_x) < -width * 0.06:
         return None
     half_width = (width - 1) / 2
+    path = _path_geometry(
+        float(np.median([y for y, _ in points[:sample_count]])), far_x,
+        float(np.median([y for y, _ in points[-sample_count:]])), near_x,
+        height * 0.5, width, height, reference_x_fraction,
+    )
     return LineDetection(
         True, True, "selected_branch", near_x,
         _line_offset(near_x, width, reference_x_fraction),
@@ -254,6 +297,8 @@ def _track_selected_branch(mask: np.ndarray, roi_top_y: int, width: int,
          int(max(x for _, x in points) - min(x for _, x in points) + 1),
          max(y for y, _ in points) - min(y for y, _ in points) + 1),
         roi_top_y, threshold, 0, (far_x - near_x) / half_width,
+        path_line=path[0], path_target=path[1],
+        path_heading_degrees=path[2], path_offset=path[3],
     )
 
 
@@ -312,14 +357,19 @@ def draw_debug(image_rgb: np.ndarray, result: LineDetection,
         (0, 255, 255), 1
     )
     if result.found:
-        x, y, box_width, box_height = result.bbox
-        color = (0, 255, 0) if result.near_visible else (255, 165, 0)
-        cv2.rectangle(overlay, (x, y), (x + box_width - 1, y + box_height - 1), color, 1)
-        line_bottom = height - 1 if result.near_visible else y + box_height - 1
-        cv2.line(
-            overlay, (int(round(result.center_x)), result.roi_top_y),
-            (int(round(result.center_x)), line_bottom), color, 1
-        )
+        if result.path_line is not None:
+            x_top, y_top, x_bottom, y_bottom = result.path_line
+            cv2.line(overlay, (round(x_top), round(y_top)),
+                     (round(x_bottom), round(y_bottom)), (255, 0, 255), 2)
+        if result.path_target is not None:
+            target_x, target_y = result.path_target
+            cv2.circle(overlay, (round(target_x), round(target_y)),
+                       5, (0, 255, 255), -1)
+        if result.reason != "y_junction":
+            x, y, box_width, box_height = result.bbox
+            color = (0, 255, 0) if result.near_visible else (255, 165, 0)
+            cv2.rectangle(overlay, (x, y),
+                          (x + box_width - 1, y + box_height - 1), color, 1)
         message = f"{result.reason} offset={result.offset:+.2f}"
     else:
         message = result.reason
@@ -333,4 +383,10 @@ def draw_debug(image_rgb: np.ndarray, result: LineDetection,
         overlay, message, (5, min(height - 8, result.roi_top_y + 18)),
         cv2.FONT_HERSHEY_SIMPLEX, 0.45, text_color, 1
     )
+    if result.path_offset is not None:
+        path_message = (f"path={result.path_offset:+.2f} "
+                        f"heading={result.path_heading_degrees:+.0f}deg")
+        cv2.putText(overlay, path_message,
+                    (5, min(height - 8, result.roi_top_y + 36)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.42, (255, 0, 255), 1)
     return overlay

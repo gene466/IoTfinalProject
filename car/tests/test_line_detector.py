@@ -139,6 +139,12 @@ class LineDetectorTests(unittest.TestCase):
         self.assertLess(left.branch_heading_offset, 0)
         self.assertEqual(right.reason, "y_junction")
         self.assertGreater(right.branch_heading_offset, 0)
+        self.assertLess(left.path_heading_degrees, 0)
+        self.assertGreater(right.path_heading_degrees, 0)
+        self.assertLess(left.path_offset, 0)
+        self.assertGreater(right.path_offset, 0)
+        self.assertGreater(left.path_line[2], left.center_x)
+        self.assertLess(right.path_line[2], right.center_x)
 
     def test_y_junction_near_top_is_detected_before_stem_reaches_fork(self) -> None:
         image = np.full((240, 320, 3), 210, dtype=np.uint8)

@@ -57,12 +57,13 @@ class FakeHardwareDrive:
 
 def detection(found=True, near_visible=True, offset=0.0, reason="line",
               corner_direction=0, branch_heading_offset=None, junction_y=None,
-              center_x=None):
+              center_x=None, path_offset=None, path_heading_degrees=None):
     return SimpleNamespace(found=found, near_visible=near_visible,
                            offset=offset, reason=reason, center_x=center_x,
                            corner_direction=corner_direction,
                            branch_heading_offset=branch_heading_offset,
-                           junction_y=junction_y)
+                           junction_y=junction_y, path_offset=path_offset,
+                           path_heading_degrees=path_heading_degrees)
 
 
 class NavigationTests(unittest.TestCase):
@@ -81,6 +82,19 @@ class NavigationTests(unittest.TestCase):
         controller.reset_error()
         self.assertGreater(controller.update(0.1, dt=0.1), 1.0)
 
+    def test_branch_slows_for_large_steering(self) -> None:
+        class BranchDetector:
+            def detect(self, _image, branch):
+                return detection(reason="y_junction", path_offset=1.0,
+                                 path_heading_degrees=40.0, junction_y=100)
+
+        drive = FakeDrive()
+        follow_line(FakeCamera(), BranchDetector(), SteeringController(kp=30),
+                    0.02, 0.15, drive=drive, report=lambda _: None, branch="right")
+        self.assertGreater(len(drive.commands), 0)
+        self.assertGreaterEqual(drive.commands[0][0], 0.10)
+        self.assertLess(drive.commands[0][0], 0.15)
+
     def test_requested_branch_controls_turn_despite_stem_offset(self) -> None:
         class BranchDetector:
             def __init__(self):
@@ -90,7 +104,8 @@ class NavigationTests(unittest.TestCase):
                 self.requested.append(branch)
                 heading = 0.7 if branch == "right" else -0.7
                 return detection(offset=-0.28, reason="y_junction",
-                                 branch_heading_offset=heading, junction_y=120)
+                                 branch_heading_offset=heading, junction_y=120,
+                                 path_offset=heading)
 
         for branch, expected_sign in (("right", 1), ("left", -1)):
             detector = BranchDetector()
@@ -104,24 +119,6 @@ class NavigationTests(unittest.TestCase):
             self.assertGreater(drive.commands[0][1] * expected_sign, 0)
             self.assertLess(abs(drive.commands[0][1]), 30.0)
 
-    def test_junction_turn_grows_as_fork_approaches(self) -> None:
-        class BranchDetector:
-            def __init__(self, junction_y):
-                self.junction_y = junction_y
-
-            def detect(self, _image, branch):
-                return detection(offset=0.0, reason="y_junction",
-                                 branch_heading_offset=0.6, junction_y=self.junction_y)
-
-        first_steering = []
-        for junction_y in (24, 168):
-            drive = FakeDrive()
-            follow_line(FakeCamera(), BranchDetector(junction_y),
-                        SteeringController(kp=30), 0.02, 0.1, drive=drive,
-                        report=lambda _: None, branch="right")
-            first_steering.append(drive.commands[0][1])
-        self.assertGreater(first_steering[1], first_steering[0])
-
     def test_other_line_is_not_followed_after_junction(self) -> None:
         class BranchDetector:
             def __init__(self):
@@ -131,7 +128,7 @@ class NavigationTests(unittest.TestCase):
                 self.frames += 1
                 if self.frames == 1:
                     return detection(reason="y_junction", branch_heading_offset=-0.5,
-                                     junction_y=80)
+                                     junction_y=80, path_offset=-0.5)
                 return detection(offset=0.7, reason="line")
 
         drive = FakeDrive()
@@ -152,7 +149,8 @@ class NavigationTests(unittest.TestCase):
                 self.frames += 1
                 if self.frames == 1:
                     return detection(reason="y_junction", center_x=120,
-                                     branch_heading_offset=0.5, junction_y=100)
+                                     branch_heading_offset=0.5, junction_y=100,
+                                     path_offset=0.5)
                 if self.frames == 2:
                     return detection(reason="line", center_x=75, offset=-0.3)
                 return detection(False, False, None, "no_candidate")

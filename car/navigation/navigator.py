@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from time import monotonic, monotonic_ns
 
+from navigation.actuators.drive import STEERING_LIMIT_DEGREES
+
 MAX_FRAME_AGE_SECONDS = 0.25
 CORNER_STEERING_DEGREES = 30.0
 CORNER_TIMEOUT_SECONDS = 4.0
@@ -103,22 +105,31 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                         report(f"frame {frame.frame_id}: selected branch lost; stopped")
                         return FollowResult("selected_branch_lost", frames,
                                             monotonic() - started)
-                virtual_line_offset = detection.offset
-                if branch is not None and detection.reason == "y_junction":
-                    frame_height = frame.image.shape[0]
-                    proximity = detection.junction_y / frame_height
-                    # The camera sees the fork ahead of the front wheels. Start
-                    # following its direction as soon as both arms are reliable.
-                    virtual_line_offset += (1.2 + 0.8 * proximity) * detection.branch_heading_offset
-                elif branch is not None and detection.branch_heading_offset is not None:
-                    virtual_line_offset += 0.7 * detection.branch_heading_offset
-                virtual_line_offset = max(-1.0, min(1.0, virtual_line_offset))
+                virtual_line_offset = getattr(detection, "path_offset", None)
+                if virtual_line_offset is None:
+                    if branch is not None and detection.reason != "line":
+                        report(f"frame {frame.frame_id}: branch geometry lost; stopped")
+                        return FollowResult("branch_geometry_lost", frames,
+                                            monotonic() - started)
+                    virtual_line_offset = detection.offset
                 steering = controller.update(virtual_line_offset, dt=dt)
+                if detection.reason == "y_junction":
+                    heading = getattr(detection, "path_heading_degrees", None)
+                    if heading is not None:
+                        preview = 1.0 - detection.junction_y / frame.image.shape[0]
+                        steering += 0.12 * preview * heading
+                        steering = max(-STEERING_LIMIT_DEGREES,
+                                       min(STEERING_LIMIT_DEGREES, steering))
                 if branch_seen:
                     last_branch_x = getattr(detection, "center_x", None)
                 commanded_throttle = throttle
+                if branch_seen:
+                    turn_throttle = min(throttle, 0.10)
+                    turn_fraction = min(1.0, abs(steering) / 20.0)
+                    commanded_throttle -= (throttle - turn_throttle) * turn_fraction
             if sample is not None:
                 sample["steering_degrees"] = steering
+                sample["commanded_throttle"] = commanded_throttle
                 sample["virtual_line_offset"] = (virtual_line_offset
                                                  if corner_direction == 0 else None)
             if drive is not None:
@@ -126,10 +137,15 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
             if frames == 1 or frames % 5 == 0:
                 offset_text = "none" if detection.offset is None else f"{detection.offset:+.2f}"
                 branch_text = "" if branch is None else f", branch={branch}"
-                path_text = ("" if branch is None else
-                             f", path_offset={virtual_line_offset:+.2f}")
+                path_text = ""
+                if branch is not None:
+                    path_text = f", path_offset={virtual_line_offset:+.2f}"
+                    heading = getattr(detection, "path_heading_degrees", None)
+                    if heading is not None:
+                        path_text += f", heading={heading:+.0f} deg"
                 report(f"frame {frame.frame_id}: offset={offset_text}, "
-                       f"steering={steering:+.1f} deg, corner={corner_direction}"
+                       f"steering={steering:+.1f} deg, throttle={commanded_throttle:.2f}, "
+                       f"corner={corner_direction}"
                        f"{branch_text}{path_text}, reason={detection.reason}")
         return FollowResult("duration_complete", frames, monotonic() - started)
     finally:
