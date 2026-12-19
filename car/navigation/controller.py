@@ -6,26 +6,50 @@ from navigation.actuators.drive import STEERING_LIMIT_DEGREES
 
 
 class SteeringController:
-    """Small proportional controller with a deadband and output smoothing."""
+    """Bounded PID steering controller with a deadband and output smoothing."""
 
     def __init__(self, kp: float = 18.0, deadband: float = 0.03,
-                 smoothing: float = 0.6) -> None:
+                 smoothing: float = 0.6, ki: float = 0.0,
+                 kd: float = 0.0) -> None:
         if not isfinite(kp) or kp <= 0:
             raise ValueError("kp must be positive and finite")
+        if not isfinite(ki) or ki < 0 or not isfinite(kd) or kd < 0:
+            raise ValueError("ki and kd must be nonnegative and finite")
         if not isfinite(deadband) or not 0 <= deadband < 1:
             raise ValueError("deadband must be between 0 and 1")
         if not isfinite(smoothing) or not 0 < smoothing <= 1:
             raise ValueError("smoothing must be greater than 0 and at most 1")
         self.kp = kp
+        self.ki = ki
+        self.kd = kd
         self.deadband = deadband
         self.smoothing = smoothing
         self._steering = 0.0
+        self._integral = 0.0
+        self._previous_error: float | None = None
 
-    def update(self, line_offset: float) -> float:
+    def reset_error(self) -> None:
+        """Start a new path without a derivative spike or old integral bias."""
+        self._integral = 0.0
+        self._previous_error = None
+
+    def update(self, line_offset: float, dt: float = 1 / 15) -> float:
         """Positive image offset steers right; negative steers left."""
         if not isfinite(line_offset) or not -1 <= line_offset <= 1:
             raise ValueError("line_offset must be finite and between -1 and 1")
-        target = 0.0 if abs(line_offset) < self.deadband else self.kp * line_offset
+        if not isfinite(dt) or dt <= 0:
+            raise ValueError("dt must be positive and finite")
+        error = 0.0 if abs(line_offset) < self.deadband else line_offset
+        derivative = (0.0 if self._previous_error is None
+                      else (error - self._previous_error) / dt)
+        proposed_integral = self._integral + error * dt
+        target = (self.kp * error + self.ki * proposed_integral
+                  + self.kd * derivative)
+        if abs(target) <= STEERING_LIMIT_DEGREES or target * error < 0:
+            self._integral = proposed_integral
+        else:
+            target -= self.ki * error * dt
+        self._previous_error = error
         target = max(-STEERING_LIMIT_DEGREES, min(STEERING_LIMIT_DEGREES, target))
         self._steering += self.smoothing * (target - self._steering)
         return self._steering

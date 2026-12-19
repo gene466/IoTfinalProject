@@ -56,9 +56,10 @@ class FakeHardwareDrive:
 
 
 def detection(found=True, near_visible=True, offset=0.0, reason="line",
-              corner_direction=0, branch_heading_offset=None, junction_y=None):
+              corner_direction=0, branch_heading_offset=None, junction_y=None,
+              center_x=None):
     return SimpleNamespace(found=found, near_visible=near_visible,
-                           offset=offset, reason=reason,
+                           offset=offset, reason=reason, center_x=center_x,
                            corner_direction=corner_direction,
                            branch_heading_offset=branch_heading_offset,
                            junction_y=junction_y)
@@ -70,6 +71,15 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(controller.update(1), 30)
         self.assertEqual(controller.update(-1), -30)
         self.assertEqual(controller.update(0), 0)
+
+    def test_pid_integral_and_derivative(self) -> None:
+        controller = SteeringController(kp=10, ki=2, kd=1, smoothing=1)
+        first = controller.update(0.2, dt=0.1)
+        second = controller.update(0.2, dt=0.1)
+        self.assertGreater(second, first)
+        self.assertLess(controller.update(0.1, dt=0.1), 1.0)
+        controller.reset_error()
+        self.assertGreater(controller.update(0.1, dt=0.1), 1.0)
 
     def test_requested_branch_controls_turn_despite_stem_offset(self) -> None:
         class BranchDetector:
@@ -132,6 +142,28 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(len(drive.commands), 1)
         self.assertLess(drive.commands[0][1], 0)
         self.assertGreaterEqual(drive.stops, 1)
+
+    def test_continuous_line_is_followed_after_junction(self) -> None:
+        class BranchDetector:
+            def __init__(self):
+                self.frames = 0
+
+            def detect(self, _image, branch):
+                self.frames += 1
+                if self.frames == 1:
+                    return detection(reason="y_junction", center_x=120,
+                                     branch_heading_offset=0.5, junction_y=100)
+                if self.frames == 2:
+                    return detection(reason="line", center_x=75, offset=-0.3)
+                return detection(False, False, None, "no_candidate")
+
+        drive = FakeDrive()
+        result = follow_line(FakeCamera(), BranchDetector(),
+                             SteeringController(kp=30), 1, 0.1, drive=drive,
+                             report=lambda _: None, branch="right")
+        self.assertEqual(result.reason, "no_candidate")
+        self.assertEqual(len(drive.commands), 2)
+        self.assertLess(drive.commands[1][1], drive.commands[0][1])
 
     def test_line_loss_stops_after_one_valid_frame(self) -> None:
         drive = FakeDrive()

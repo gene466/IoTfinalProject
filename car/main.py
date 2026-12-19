@@ -16,7 +16,11 @@ def follow_line_command(args) -> int:
     from navigation.navigator import follow_line
     from navigation.safety import DriveWatchdog
 
-    controller = SteeringController(kp=args.kp)
+    controller = SteeringController(
+        kp=args.kp,
+        ki=args.kp * 0.04 if args.branch else 0.0,
+        kd=args.kp * 0.02 if args.branch else 0.0,
+    )
     detector = LineDetector()
     with CameraCapture() as camera:
         if args.drive:

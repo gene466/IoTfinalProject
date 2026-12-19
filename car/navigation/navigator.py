@@ -33,6 +33,8 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
     corner_last_visible = 0.0
     reacquired_frames = 0
     branch_seen = False
+    last_branch_x = None
+    last_frame_ns = None
     recent = deque(maxlen=120) if debug_dir is not None else None
     try:
         while monotonic() - started < duration:
@@ -53,7 +55,12 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
             if monotonic() - started >= duration:
                 return FollowResult("duration_complete", frames, monotonic() - started)
             if branch is not None and detection.reason == "y_junction":
+                if not branch_seen:
+                    controller.reset_error()
                 branch_seen = True
+            dt = (1 / 15 if last_frame_ns is None else
+                  max(1 / 30, min(0.25, (frame.received_at_ns - last_frame_ns) / 1e9)))
+            last_frame_ns = frame.received_at_ns
             hint = detection.corner_direction if branch is None else 0
             if (corner_direction == 0 and hint != 0
                     and detection.found and detection.near_visible):
@@ -90,31 +97,40 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     report(f"frame {frame.frame_id}: {detection.reason}; stopped")
                     return FollowResult(detection.reason, frames, monotonic() - started)
                 if branch_seen and detection.reason == "line":
-                    report(f"frame {frame.frame_id}: selected branch lost; stopped")
-                    return FollowResult("selected_branch_lost", frames,
-                                        monotonic() - started)
-                target_offset = detection.offset
+                    center_x = getattr(detection, "center_x", None)
+                    if (last_branch_x is None or center_x is None
+                            or abs(center_x - last_branch_x) > frame.image.shape[1] * 0.25):
+                        report(f"frame {frame.frame_id}: selected branch lost; stopped")
+                        return FollowResult("selected_branch_lost", frames,
+                                            monotonic() - started)
+                virtual_line_offset = detection.offset
                 if branch is not None and detection.reason == "y_junction":
                     frame_height = frame.image.shape[0]
                     proximity = detection.junction_y / frame_height
                     # The camera sees the fork ahead of the front wheels. Start
                     # following its direction as soon as both arms are reliable.
-                    target_offset += (1.2 + 0.8 * proximity) * detection.branch_heading_offset
+                    virtual_line_offset += (1.2 + 0.8 * proximity) * detection.branch_heading_offset
                 elif branch is not None and detection.branch_heading_offset is not None:
-                    target_offset += 0.7 * detection.branch_heading_offset
-                target_offset = max(-1.0, min(1.0, target_offset))
-                steering = controller.update(target_offset)
+                    virtual_line_offset += 0.7 * detection.branch_heading_offset
+                virtual_line_offset = max(-1.0, min(1.0, virtual_line_offset))
+                steering = controller.update(virtual_line_offset, dt=dt)
+                if branch_seen:
+                    last_branch_x = getattr(detection, "center_x", None)
                 commanded_throttle = throttle
             if sample is not None:
                 sample["steering_degrees"] = steering
+                sample["virtual_line_offset"] = (virtual_line_offset
+                                                 if corner_direction == 0 else None)
             if drive is not None:
                 drive.command(commanded_throttle, steering)
             if frames == 1 or frames % 5 == 0:
                 offset_text = "none" if detection.offset is None else f"{detection.offset:+.2f}"
                 branch_text = "" if branch is None else f", branch={branch}"
+                path_text = ("" if branch is None else
+                             f", path_offset={virtual_line_offset:+.2f}")
                 report(f"frame {frame.frame_id}: offset={offset_text}, "
                        f"steering={steering:+.1f} deg, corner={corner_direction}"
-                       f"{branch_text}, reason={detection.reason}")
+                       f"{branch_text}{path_text}, reason={detection.reason}")
         return FollowResult("duration_complete", frames, monotonic() - started)
     finally:
         if drive is not None:
