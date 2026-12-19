@@ -61,7 +61,9 @@ async function show(index) {
   seek.value = index
   el('position').textContent = (index+1) + ' / ' + (+seek.max+1)
   const d = info.detection
-  el('phase').textContent = info.reverse ? '倒車 · 對正 ' + info.aligned_frames + '/3' : '去程'
+  const phases = {acquire:'起步尋線', replay:'軌跡回放', assist:'視覺輔助',
+                  align:'對正 ' + info.aligned_frames + '/3', stop:'停止'}
+  el('phase').textContent = info.reverse ? '倒車 · ' + phases[info.reverse_phase] : '去程'
   el('reason').textContent = d.reason
   el('near').textContent = d.near_visible ? '是' : '否'
   el('threshold').textContent = d.threshold

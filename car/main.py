@@ -57,7 +57,8 @@ def follow_line_command(args) -> int:
                     returning = True
             if returning:
                 if args.drive:
-                    input("Motor stopped. Check rear clearance and endpoint. "
+                    input("Motor stopped. Reverse may start without visible tape. "
+                          "Check rear clearance and endpoint. "
                           "Press Enter to REVERSE or Ctrl+C to cancel: ")
                 result = reverse_to_y(camera, ReverseDetector(), path, args.branch,
                                       args.duration, drive=guarded_drive, panel=panel,

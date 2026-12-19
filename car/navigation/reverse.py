@@ -16,6 +16,10 @@ from navigation.camera.line_detector import LineDetector, DetectorConfig, _dark_
 from navigation.navigator import FollowResult, MAX_FRAME_AGE_SECONDS, RouteStep, _write_debug_frames
 
 
+# The forward-facing camera may see only floor just beyond the tape end.
+STARTUP_REPLAY_SECONDS = 0.5
+
+
 def load_route(path: Path, branch: str):
     """Read a previous forward panel recording, including older panel versions."""
     if path.is_dir():
@@ -134,6 +138,9 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
     started = monotonic()
     first_motion = None
     frames = aligned = 0
+    visible_frames = 0
+    acquired = False
+    last_phase = None
     seen_stem = False
     stem_started = None
     recent = deque(maxlen=120)
@@ -149,13 +156,32 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             step = path.at(elapsed)
             steering = throttle = None
             stop = None
+            phase = "replay"
+            correction = 0.0
+            visible = d.found and d.near_visible
+            visible_frames = visible_frames + 1 if visible else 0
+            # Latch acquisition. Later loss cannot restart the grace period.
+            if visible_frames >= 2 or d.reason in ("y_junction", "reverse_stem"):
+                acquired = True
             if not 0 <= age <= MAX_FRAME_AGE_SECONDS:
                 stop = "stale_frame"
             elif now - started >= duration:
                 stop = "reverse_timeout"
-            elif not d.found or not d.near_visible:
-                stop = d.reason
+            elif not visible:
+                if acquired or d.reason != "no_candidate":
+                    stop = d.reason
+                elif step is None:
+                    stop = "route_exhausted"
+                elif elapsed >= STARTUP_REPLAY_SECONDS or step.junction:
+                    stop = "acquisition_timeout"
+                else:
+                    # Do not invent a straight segment or advance beyond the
+                    # recorded arm while the terminal tape is out of view.
+                    phase = "acquire"
+                    steering = step.steering
+                    throttle = -path.throttle
             elif d.reason == "reverse_stem":
+                phase = "align"
                 if not seen_stem:
                     stem_started = now
                     seen_stem = True
@@ -178,11 +204,13 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             else:
                 # Retrace curvature in reverse order, retaining steering sign.
                 steering = step.steering
-                if (d.reason == "line" and not step.junction
+                if (visible_frames >= 2 and d.reason == "line" and not step.junction
                         and d.bbox[3] >= frame.height * 0.35):
-                    correction = _feedback(d.offset - step.offset,
-                                           d.path_heading_degrees - step.heading)
-                    steering += max(-10.0, min(10.0, correction))
+                    phase = "assist"
+                    error = _feedback(d.offset - step.offset,
+                                      d.path_heading_degrees - step.heading)
+                    correction = max(-10.0, min(10.0, error))
+                    steering += correction
                 throttle = -path.throttle
 
             if steering is not None:
@@ -193,17 +221,22 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                     drive.command(throttle, steering)
             elif drive is not None:
                 drive.stop()
+            if stop and stop != "returned_to_y":
+                phase = "stop"
             sample = dict(frame_id=frame.frame_id, image=frame.image, detection=d,
                           age_seconds=age, steering_degrees=steering,
                           commanded_throttle=throttle, virtual_line_offset=d.offset,
-                          reverse=True, aligned_frames=aligned)
+                          reverse=True, aligned_frames=aligned, reverse_phase=phase,
+                          replay_steering=step.steering if step else None,
+                          correction_degrees=correction)
             if panel is not None:
                 panel.submit(frame.received_at_ns, sample)
             if debug_dir is not None:
                 recent.append(sample)
-            if frames == 1 or frames % 5 == 0 or stop:
-                report(f"reverse {frame.frame_id}: {d.reason}, steering={steering}, "
+            if phase != last_phase or frames % 5 == 0 or stop:
+                report(f"reverse {frame.frame_id}: {d.reason}, phase={phase}, steering={steering}, "
                        f"throttle={throttle}, aligned={aligned}")
+            last_phase = phase
             if stop:
                 reason = stop
                 break

@@ -69,7 +69,8 @@ class Run:
 class ReverseTests(unittest.TestCase):
     def test_round_trip_keeps_visible_endpoint_and_retraces_recorded_commands(self):
         for branch in ("left", "right"):
-            car = Run([fork()] + [tape()] * 4 + [tape(180), tape(180), tape(), fork(210)]
+            blank = np.full_like(tape(), 225)
+            car = Run([fork()] + [tape()] * 4 + [tape(180), blank, tape(), fork(210)]
                       + [fork()] * 3)
             steps = []
             with patch("navigation.navigator.monotonic", lambda: car.frame / 10), \
@@ -127,7 +128,7 @@ class ReverseTests(unittest.TestCase):
 
     def test_camera_loss_timeout_and_exhaustion_stop(self):
         blank = np.full((240, 320, 3), 225, np.uint8)
-        for run, reason in [(Run([blank]), "no_candidate"),
+        for run, reason in [(Run([blank] * 8), "acquisition_timeout"),
                             (Run([tape()], age=0.3), "stale_frame"),
                             (Run([fork(), tape()]), "stem_lost"),
                             (Run([tape()] * 15), "route_exhausted"),
@@ -138,6 +139,39 @@ class ReverseTests(unittest.TestCase):
         run = Run([tape()] * 5)
         self.assertEqual(run.run(duration=0.25).reason, "reverse_timeout")
         self.assertTrue(run.stopped)
+
+    def test_blank_start_replays_then_uses_visible_tape(self):
+        blank = np.full_like(tape(), 225)
+        shifted = tape(center=165, end=165)
+        for branch, sign in (("right", 1), ("left", -1)):
+            car = Run([blank, blank, shifted, shifted] + [fork()] * 3)
+            self.assertEqual(car.run(branch, throttle=0.15).reason, "returned_to_y")
+            self.assertEqual(car.commands[0], (-0.15, 11 * sign))
+            self.assertEqual([s["reverse_phase"] for s in car.samples[:4]],
+                             ["acquire", "acquire", "replay", "assist"])
+            assisted = car.samples[3]
+            self.assertGreater(assisted["correction_degrees"], 0)
+            self.assertAlmostEqual(assisted["steering_degrees"],
+                                   assisted["replay_steering"] + assisted["correction_degrees"])
+            self.assertTrue(car.stopped)
+
+    def test_startup_window_cannot_reopen_or_replay_fork_blind(self):
+        blank = np.full_like(tape(), 225)
+        locked = Run([tape(), tape(), blank])
+        self.assertEqual(locked.run().reason, "no_candidate")
+        self.assertEqual(len(locked.commands), 2)
+        self.assertTrue(locked.stopped)
+        for throttle in (0.10, 0.15):
+            car = Run([blank] * 9)
+            self.assertEqual(car.run(throttle=throttle).reason, "acquisition_timeout")
+            self.assertEqual(len(car.commands), 5)
+            self.assertTrue(car.stopped)
+        flicker = Run([blank, tape(), blank, tape(), blank, blank])
+        self.assertEqual(flicker.run().reason, "acquisition_timeout")
+        self.assertEqual(len(flicker.commands), 5)
+        stale = Run([blank], age=0.30)
+        self.assertEqual(stale.run().reason, "stale_frame")
+        self.assertFalse(stale.commands)
 
     def test_camera_exception_stops_motor(self):
         run = Run([tape()])
