@@ -7,9 +7,6 @@ import json
 from pathlib import Path
 from time import monotonic, monotonic_ns
 
-from navigation.actuators.drive import STEERING_LIMIT_DEGREES
-
-
 MAX_FRAME_AGE_SECONDS = 0.25
 CORNER_STEERING_DEGREES = 30.0
 CORNER_TIMEOUT_SECONDS = 4.0
@@ -89,14 +86,15 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 if not detection.found or not detection.near_visible:
                     report(f"frame {frame.frame_id}: {detection.reason}; stopped")
                     return FollowResult(detection.reason, frames, monotonic() - started)
-                steering = controller.update(detection.offset)
+                target_offset = detection.offset
                 if branch is not None and detection.reason == "y_junction":
-                    steering = (-STEERING_LIMIT_DEGREES if branch == "left"
-                                else STEERING_LIMIT_DEGREES)
+                    frame_height = frame.image.shape[0]
+                    proximity = detection.junction_y / frame_height
+                    target_offset += 2.0 * proximity * detection.branch_heading_offset
                 elif branch is not None and detection.branch_heading_offset is not None:
-                    steering += 45.0 * detection.branch_heading_offset
-                    steering = max(-STEERING_LIMIT_DEGREES,
-                                   min(STEERING_LIMIT_DEGREES, steering))
+                    target_offset += 0.7 * detection.branch_heading_offset
+                target_offset = max(-1.0, min(1.0, target_offset))
+                steering = controller.update(target_offset)
                 commanded_throttle = throttle
             if sample is not None:
                 sample["steering_degrees"] = steering

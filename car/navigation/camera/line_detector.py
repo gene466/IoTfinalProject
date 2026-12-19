@@ -232,10 +232,20 @@ def _track_selected_branch(mask: np.ndarray, roi_top_y: int, width: int,
             or points[-1][0] - points[0][0] < height * 0.30):
         return None
     sample_count = max(3, len(points) // 4)
+    near_x = float(np.median([x for _, x in points[-sample_count:]]))
+    side = -1 if branch == "left" else 1
+    points = [(y, x) for y, x in points
+              if side * (x - near_x) >= -width * 0.06]
+    if (len(points) < 12 or points[-1][0] < height * 0.9
+            or points[-1][0] - points[0][0] < height * 0.25):
+        return None
+    sample_count = max(3, len(points) // 4)
     far = [x for _, x in points[:sample_count]]
     near = [x for _, x in points[-sample_count:]]
     near_x = float(np.median(near))
     far_x = float(np.median(far))
+    if side * (far_x - near_x) < -width * 0.06:
+        return None
     half_width = (width - 1) / 2
     return LineDetection(
         True, True, "selected_branch", near_x,
