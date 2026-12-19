@@ -47,3 +47,367 @@ def _left_entry_offset(detection, control_offset, scale):
     if relative >= 0:
         return control_offset
     # Fade out as the arm straightens, leaving ordinary recentering intact.
+    weight = min(1.0, (-heading - ALIGNMENT_DEGREES) / 20.0)
+    target = max(-1.0, min(detection.path_offset, relative) * scale)
+    return control_offset + weight * (target - control_offset)
+
+
+@dataclass(frozen=True)
+class FollowResult:
+    reason: str
+    frames: int
+    elapsed_seconds: float
+
+
+@dataclass(frozen=True)
+class RouteStep:
+    received_ns: int
+    steering: float
+    throttle: float
+    junction: bool
+    offset: float
+    heading: float
+
+
+def follow_line(camera, detector, controller, duration: float, throttle: float,
+                drive=None, report=print, debug_dir: Path | None = None,
+                corner_line_loss_seconds: float = CORNER_LINE_LOSS_SECONDS,
+                branch: str | None = None, panel=None, left_turn_scale: float = 1.15,
+                route=None, from_y: bool = False) -> FollowResult:
+    """Follow tape with bounded edge recovery on a requested branch."""
+    if from_y and branch not in ("left", "right"):
+        raise ValueError("Starting from a Y requires a branch")
+    started = monotonic()
+    frames = 0
+    corner_direction = 0
+    corner_started = 0.0
+    corner_last_visible = 0.0
+    reacquired_frames = 0
+    edges = EdgeTracker()
+    phase = ForkPhase.REJOIN if from_y else ForkPhase.APPROACH
+    aligned_frames = 0
+    last_fork = None
+    last_fork_at = None
+    fork_frames = 0
+    commit_started = None
+    commit_last_visible = None
+    commit_matches = 0
+    commit_x = None
+    last_branch_x = None
+    last_frame_ns = None
+    recent = deque(maxlen=120) if debug_dir is not None else None
+    sample = None
+
+    def duration_result():
+        reason = "duration_complete"
+        if from_y and not phase.low_gain:
+            reason = "branch_timeout"
+        return FollowResult(reason, frames, monotonic() - started)
+
+    try:
+        while monotonic() - started < duration:
+            frame = camera.capture_frame()
+            frames += 1
+            # A steering transition must not turn off fork perception.
+            if branch is not None:
+                detection = detector.detect(frame.image, branch=branch)
+            else:
+                detection = detector.detect(frame.image)
+            edge = (edges.observe(detection, frame.image, frame.received_at_ns)
+                    if branch is not None else Edge())
+            age = (monotonic_ns() - frame.received_at_ns) / 1e9
+            sample = None
+            if recent is not None or panel is not None:
+                sample = {"frame_id": frame.frame_id, "image": frame.image,
+                          "detection": detection, "age_seconds": age,
+                          "steering_degrees": None}
+                if from_y:
+                    sample.update(after_y=branch, branch=branch, fork_phase=phase.value)
+                if recent is not None:
+                    recent.append(sample)
+            if age < 0 or age > MAX_FRAME_AGE_SECONDS:
+                report(f"frame {frame.frame_id}: stale ({age:.3f} s); stopped")
+                return FollowResult("stale_frame", frames, monotonic() - started)
+            if monotonic() - started >= duration:
+                return duration_result()
+            now = monotonic()
+            fork_visible = detection.found and detection.reason == "y_junction"
+            side = -1 if branch == "left" else 1
+            if phase is ForkPhase.REJOIN:
+                if fork_visible:
+                    last_fork = detection
+                    last_fork_at = now
+                    fork_frames += 1
+                    close = detection.junction_y >= 0.75 * frame.image.shape[0]
+                    if detection.near_visible and (close or abs(detection.junction_offset) <= REJOIN_OFFSET):
+                        phase = ForkPhase.TURN
+                        controller.reset_error()
+                elif last_fork is None or now - last_fork_at > REJOIN_LOSS_SECONDS:
+                    return FollowResult("junction_lost", frames, now - started)
+                elif (fork_frames >= 2 and last_fork.path_heading_degrees is not None
+                      and side * last_fork.path_heading_degrees >= 25
+                      and last_fork.path_offset is not None
+                      and side * last_fork.path_offset > 0):
+                    # The selected arm was confirmed before the merge disappeared.
+                    phase = ForkPhase.TURN
+                    commit_started = now
+                    commit_last_visible = last_fork_at
+                    controller.reset_error()
+                    report(f"frame {frame.frame_id}: committed {branch} turn after junction loss")
+            elif branch is not None and fork_visible and commit_started is None:
+                if phase is not ForkPhase.TURN:
+                    controller.reset_error()
+                phase = ForkPhase.TURN
+                aligned_frames = 0
+            if from_y and phase is ForkPhase.TURN and commit_started is None and fork_visible:
+                last_fork = detection
+                last_fork_at = now
+            if (from_y and phase is ForkPhase.TURN and commit_started is None
+                    and not fork_visible and not (detection.found and detection.near_visible)
+                    and last_fork is not None and last_fork.path_heading_degrees is not None
+                    and side * last_fork.path_heading_degrees >= 25):
+                commit_started = now
+                commit_last_visible = last_fork_at
+                controller.reset_error()
+                report(f"frame {frame.frame_id}: committed {branch} turn")
+            dt = (1 / 15 if last_frame_ns is None else
+                  max(1 / 30, min(0.25, (frame.received_at_ns - last_frame_ns) / 1e9)))
+            last_frame_ns = frame.received_at_ns
+            hint = detection.corner_direction if branch is None else 0
+            if (corner_direction == 0 and hint != 0
+                    and detection.found and detection.near_visible):
+                corner_direction = hint
+                corner_started = monotonic()
+                corner_last_visible = corner_started
+                report(f"frame {frame.frame_id}: corner "
+                       f"{'right' if hint > 0 else 'left'}; turning")
+            elif corner_direction != 0:
+                if monotonic() - corner_started > CORNER_TIMEOUT_SECONDS:
+                    report(f"frame {frame.frame_id}: corner timeout; stopped")
+                    return FollowResult("corner_timeout", frames, monotonic() - started)
+                if detection.found and detection.near_visible:
+                    corner_last_visible = monotonic()
+                elif monotonic() - corner_last_visible > corner_line_loss_seconds:
+                    report(f"frame {frame.frame_id}: corner line lost; stopped")
+                    return FollowResult("corner_line_lost", frames, monotonic() - started)
+                if (monotonic() - corner_started >= CORNER_MIN_TURN_SECONDS
+                        and hint == 0 and detection.found and detection.near_visible
+                        and abs(detection.offset) < 0.45):
+                    reacquired_frames += 1
+                    if reacquired_frames >= 3:
+                        corner_direction = 0
+                        reacquired_frames = 0
+                        report(f"frame {frame.frame_id}: line reacquired after corner")
+                else:
+                    reacquired_frames = 0
+
+            if commit_started is not None:
+                if now - commit_started >= COMMITTED_TURN_SECONDS:
+                    return FollowResult("committed_turn_timeout", frames, now - started)
+                # Only accept a continuous, near-centred line consistent with
+                # the requested arm. A random line is not sufficient.
+                heading = detection.path_heading_degrees
+                candidate = (detection.found and detection.near_visible
+                             and detection.reason == "line" and heading is not None
+                             and detection.offset is not None and abs(detection.offset) <= 0.35
+                             and abs(heading) <= 20 and detection.center_x is not None)
+                if candidate:
+                    if commit_x is None or abs(detection.center_x - commit_x) <= frame.image.shape[1] * 0.15:
+                        commit_matches += 1
+                    else:
+                        commit_matches = 1
+                    commit_x = detection.center_x
+                else:
+                    commit_matches = 0
+                    commit_x = None
+                if fork_visible or candidate:
+                    commit_last_visible = now
+                if now - commit_last_visible > COMMITTED_BLIND_SECONDS:
+                    return FollowResult("committed_turn_line_lost", frames, now - started)
+                virtual_line_offset = float(side)
+                steering = side * min(30.0, STEERING_LIMIT_DEGREES)
+                commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
+                if candidate:
+                    virtual_line_offset = detection.offset
+                    steering = controller.update(virtual_line_offset, dt=dt, unwind=True, tracking=True)
+                if commit_matches >= 3:
+                    phase = ForkPhase.ALIGNED
+                    last_branch_x = detection.center_x
+                    commit_started = None
+                    controller.reset_error()
+                    report(f"frame {frame.frame_id}: committed turn reacquired line")
+            elif phase is ForkPhase.REJOIN:
+                virtual_line_offset = last_fork.junction_offset
+                steering = controller.update(virtual_line_offset, dt=dt)
+                commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
+            elif corner_direction != 0:
+                steering = corner_direction * CORNER_STEERING_DEGREES
+                commanded_throttle = throttle
+            elif edge.recovery:
+                # Never change arms or use a derivative across missing frames.
+                aligned_frames = 0
+                controller.reset_error()
+                virtual_line_offset = edge.side * 0.90
+                steering = controller.update(virtual_line_offset, dt=dt, unwind=True,
+                                             tracking=True, edge=1.0)
+                commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
+            else:
+                if not detection.found or not detection.near_visible:
+                    reason = "edge_lost" if edges.recovering else detection.reason
+                    report(f"frame {frame.frame_id}: {reason}; stopped")
+                    return FollowResult(reason, frames, monotonic() - started)
+                if phase is not ForkPhase.APPROACH and (detection.reason == "line" or edges.recovering):
+                    center_x = getattr(detection, "center_x", None)
+                    if (last_branch_x is None or center_x is None
+                            or abs(center_x - last_branch_x) > frame.image.shape[1] * 0.25):
+                        report(f"frame {frame.frame_id}: selected branch lost; stopped")
+                        return FollowResult("selected_branch_lost", frames,
+                                            monotonic() - started)
+                    # For a return run leave a visible segment for the front
+                    # camera instead of driving until all evidence disappears.
+                    if ((route is not None or from_y) and phase.low_gain and detection.reason == "line"
+                            and detection.bbox[3] <= frame.height * 0.46
+                            and abs(detection.offset) < 0.35
+                            and abs(detection.path_heading_degrees) <= 15):
+                        return FollowResult("short_line", frames, monotonic() - started)
+                virtual_line_offset = getattr(detection, "path_offset", None)
+                if virtual_line_offset is None:
+                    if branch is not None and detection.reason != "line":
+                        report(f"frame {frame.frame_id}: branch geometry lost; stopped")
+                        return FollowResult("branch_geometry_lost", frames,
+                                            monotonic() - started)
+                    virtual_line_offset = detection.offset
+                exiting = phase is not ForkPhase.APPROACH and detection.reason != "y_junction"
+                if exiting and phase is not ForkPhase.ALIGNED:
+                    # The stem at a Y is not the selected arm. Only use the
+                    # near position once the fork itself is out of view.
+                    side = 1 if branch == "right" else -1
+                    # Blend only to unwind. Never weaken a stronger correction
+                    # already requested by the look-ahead point.
+                    blended = 0.6 * virtual_line_offset + 0.4 * detection.offset
+                    if side * blended < side * virtual_line_offset:
+                        virtual_line_offset = blended
+                    heading = detection.path_heading_degrees
+                    single = detection.reason == "line" or getattr(detection, "single_track", False)
+                    aligned = (single and heading is not None and abs(heading) <= ALIGNMENT_DEGREES
+                               and abs(detection.offset) <= 0.25)
+                    aligned_frames = aligned_frames + 1 if aligned else 0
+                    # Latch once the arm straightens or the car has already
+                    # turned past it. A later swing must not restore turn gain.
+                    if single and heading is not None and side * heading <= ALIGNMENT_DEGREES:
+                        phase = ForkPhase.SETTLE
+                displaced_fork = (from_y and detection.reason == "y_junction"
+                                  and abs(detection.junction_offset) > REJOIN_OFFSET)
+                if (branch == "left" and phase is ForkPhase.TURN and not displaced_fork
+                        and detection.branch_heading_offset is not None):
+                    virtual_line_offset = _left_entry_offset(
+                        detection, virtual_line_offset, left_turn_scale)
+                # Do not amplify the turn when the far tape is already
+                # heading back toward the reference.
+                outward = (edge.side * virtual_line_offset > 0
+                           and edge.side * (virtual_line_offset - detection.offset) >= -0.04)
+                risk = edge.strength if outward else 0.0
+                if risk:
+                    target = edge.side * 0.90
+                    if edge.side * (target - virtual_line_offset) > 0:
+                        virtual_line_offset += risk * 0.6 * (target - virtual_line_offset)
+                steering = controller.update(virtual_line_offset, dt=dt, unwind=exiting,
+                                             tracking=phase.low_gain, edge=risk)
+                if aligned_frames >= 3:
+                    phase = ForkPhase.ALIGNED
+                    aligned_frames = 0
+                    controller.reset_error()
+                    report(f"frame {frame.frame_id}: branch complete; following single line")
+                if detection.reason == "y_junction":
+                    heading = getattr(detection, "path_heading_degrees", None)
+                    if heading is not None:
+                        preview = 1.0 - detection.junction_y / frame.image.shape[0]
+                        steering += 0.12 * preview * heading
+                        steering = max(-STEERING_LIMIT_DEGREES,
+                                       min(STEERING_LIMIT_DEGREES, steering))
+                if phase is not ForkPhase.APPROACH:
+                    last_branch_x = getattr(detection, "center_x", None)
+                commanded_throttle = throttle
+                # A zero crossing during oscillation is not a stable straight.
+                if phase.low_gain or edge.strength > 0:
+                    commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
+                elif phase is not ForkPhase.APPROACH:
+                    turn_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
+                    turn_fraction = min(1.0, abs(steering) / 20.0)
+                    commanded_throttle -= (throttle - turn_throttle) * turn_fraction
+            if sample is not None:
+                sample["edge_recovery"] = edge.recovery
+                sample["edge_strength"] = edge.strength
+                if edge.recovery:
+                    sample["route_offset"] = edge.offset
+                    sample["route_heading"] = edge.heading
+                sample["branch"] = branch
+                sample["exit_tracking"] = phase.low_gain
+                sample["fork_phase"] = "committed_turn" if commit_started is not None else phase.value
+                sample["steering_degrees"] = steering
+                sample["commanded_throttle"] = commanded_throttle
+                sample["virtual_line_offset"] = (virtual_line_offset
+                                                 if corner_direction == 0 else None)
+            if drive is not None:
+                drive.command(commanded_throttle, steering)
+            if route is not None:
+                route.append(RouteStep(
+                    frame.received_at_ns, steering, commanded_throttle,
+                    detection.reason == "y_junction",
+                    edge.offset if edge.recovery else detection.offset,
+                    edge.heading if edge.recovery else detection.path_heading_degrees))
+            if panel is not None:
+                panel.submit(frame.received_at_ns, sample)
+                sample = None
+            if frames == 1 or frames % 5 == 0 or edge.recovery:
+                offset_text = "none" if detection.offset is None else f"{detection.offset:+.2f}"
+                branch_text = "" if branch is None else f", branch={branch}"
+                path_text = ""
+                if branch is not None:
+                    path_text = f", control_offset={virtual_line_offset:+.2f}"
+                    if detection.path_offset is not None:
+                        path_text += f", path_offset={detection.path_offset:+.2f}"
+                    heading = getattr(detection, "path_heading_degrees", None)
+                    if heading is not None:
+                        path_text += f", heading={heading:+.0f} deg"
+                report(f"frame {frame.frame_id}: offset={offset_text}, "
+                       f"steering={steering:+.1f} deg, throttle={commanded_throttle:.2f}, "
+                       f"corner={corner_direction}, exit_tracking={phase.low_gain}"
+                       f"{branch_text}{path_text}, recovery={edge.recovery or 'none'}, reason={detection.reason}")
+        return duration_result()
+    finally:
+        if drive is not None:
+            drive.stop()
+        if panel is not None and sample is not None:
+            # Early returns (including line loss) still need the final image.
+            panel.submit(frame.received_at_ns, sample)
+        if recent is not None:
+            _write_debug_frames(debug_dir, recent)
+
+
+def _write_debug_frames(directory: Path, samples) -> None:
+    """Write the recent overlays only after the motor has stopped."""
+    import cv2
+
+    from navigation.camera.line_detector import draw_debug
+
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "results.jsonl").open("w", encoding="utf-8") as log:
+        for sample in samples:
+            name = f"frame_{sample['frame_id']:04d}.jpg"
+            raw_name = f"raw_{name}"
+            bgr_raw = cv2.cvtColor(sample["image"], cv2.COLOR_RGB2BGR)
+            success, encoded = cv2.imencode(".jpg", bgr_raw)
+            if not success:
+                raise RuntimeError(f"Cannot encode debug image: {raw_name}")
+            (directory / raw_name).write_bytes(encoded.tobytes())
+            overlay = draw_debug(sample["image"], sample["detection"])
+            bgr = cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR)
+            success, encoded = cv2.imencode(".jpg", bgr)
+            if not success:
+                raise RuntimeError(f"Cannot encode debug image: {name}")
+            (directory / name).write_bytes(encoded.tobytes())
+            record = {key: value for key, value in sample.items()
+                      if key not in {"image", "detection"}}
+            record["detection"] = asdict(sample["detection"])
+            log.write(json.dumps(record, ensure_ascii=False) + "\n")
