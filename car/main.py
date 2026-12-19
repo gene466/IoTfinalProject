@@ -23,7 +23,7 @@ def follow_line_command(args) -> int:
         from navigation.reverse import ReturnPath, ReverseDetector, load_route, reverse_to_y
         route = load_route(args.route, args.branch) if reverse_only else []
         if reverse_only:
-            path = ReturnPath(route, args.reverse_throttle, args.reverse_time_scale, args.reverse_extra_seconds)
+            path = ReturnPath(route, args.reverse_throttle, args.reverse_time_scale)
     if not reverse_only:
         controller = SteeringController(kp=args.kp, kd=args.kp * 0.02 if args.branch else 0.0)
         detector = LineDetector()
@@ -53,14 +53,12 @@ def follow_line_command(args) -> int:
             if not reverse_only and args.return_to_y:
                 print(f"Forward stopped: {result.reason}")
                 if result.reason in ("duration_complete", "short_line", "no_candidate") and route:
-                    path = ReturnPath(route, args.reverse_throttle, args.reverse_time_scale, args.reverse_extra_seconds)
+                    path = ReturnPath(route, args.reverse_throttle, args.reverse_time_scale)
                     returning = True
             if returning:
                 if args.drive:
                     limit = args.reverse_acquire_seconds if path.straight_end else min(0.5, args.reverse_acquire_seconds)
                     print(f"Reverse startup: straight_end={path.straight_end}, search limit={limit:.2f}s")
-                    print(f"Extra reverse budget: {path.extra:.2f}s" +
-                          (" followed by automatic forward alignment." if path.extra else ""))
                     input("Motor stopped. Reverse may start without visible tape. "
                           "Check front and rear clearance. "
                           "Press Enter to REVERSE or Ctrl+C to cancel: ")
@@ -95,8 +93,6 @@ def main() -> int:
                         help="time to find tape after a straight endpoint stop (0 to 2, default 1.25)")
     common.add_argument("--reverse-time-scale", type=float, default=1.0,
                         help="scale reverse replay duration, 0.5 to 2")
-    common.add_argument("--reverse-extra-seconds", type=float, default=0.8,
-                        help="extra reverse on visible approach before forward alignment (0 to 1)")
     common.add_argument("--panel", action="store_true",
                         help="serve live views, record video and wait for terminal Enter")
     common.add_argument("--panel-host", default="127.0.0.1")
@@ -156,8 +152,6 @@ def main() -> int:
         return 0
 
     if args.command in ("follow-line", "reverse-to-y"):
-        if not 0 <= args.reverse_extra_seconds <= 1:
-            parser.error("--reverse-extra-seconds must be between 0 and 1")
         if not 0.09 <= args.reverse_throttle <= 0.2:
             parser.error("--reverse-throttle must be between 0.09 and 0.2")
         if not 0 <= args.reverse_acquire_seconds <= 2:

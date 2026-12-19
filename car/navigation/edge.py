@@ -54,7 +54,7 @@ class EdgeTracker:
 
     def observe(self, d, image, timestamp_ns):
         width = image.shape[1]
-        if d.reason in ("y_junction", "reverse_stem", "ambiguous"):
+        if d.reason in ("y_junction", "ambiguous"):
             self.reset()
             return Edge()
         if not d.found or not d.near_visible:

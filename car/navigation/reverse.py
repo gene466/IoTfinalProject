@@ -2,8 +2,6 @@
 
 from bisect import bisect_right
 from collections import deque
-from dataclasses import replace
-from math import atan, degrees
 from pathlib import Path
 import json
 from time import monotonic, monotonic_ns
@@ -19,6 +17,7 @@ STARTUP_REPLAY_SECONDS = 0.5
 ENDPOINT_ACQUIRE_SECONDS = 1.25
 REVERSE_TO_FORWARD = 0.18 / 0.15
 EDGE_STEERING = 10.0
+TRACK_THROTTLE = 0.15
 
 
 def load_route(path: Path, branch: str):
@@ -46,9 +45,7 @@ def load_route(path: Path, branch: str):
 class ReturnPath:
     """Estimate travel by integrating throttle over time, anchored at the fork."""
 
-    def __init__(self, steps, throttle, time_scale=1.0, extra_seconds=0.45):
-        if not 0 <= extra_seconds <= 1:
-            raise ValueError("Invalid extra reverse time")
+    def __init__(self, steps, throttle, time_scale=1.0):
         if not 0.09 <= throttle <= 0.2 or not 0.5 <= time_scale <= 2:
             raise ValueError("Invalid reverse throttle or time scale")
         if not 3 <= len(steps) <= 600:
@@ -65,16 +62,6 @@ class ReturnPath:
             raise ValueError("Forward run must have passed a visible Y junction")
         self.throttle = throttle
         self.steps = list(reversed(steps[forks[0]:]))
-        # Use only contiguous straight approach history for the extra travel.
-        approach = 0.0
-        for i in reversed(range(forks[0])):
-            s = steps[i]
-            if abs(s.steering) > 10 or abs(s.heading) > 16 or abs(s.offset) > 0.4:
-                break
-            approach += intervals[i] * s.throttle * REVERSE_TO_FORWARD / throttle * time_scale
-        self.extra = min(extra_seconds, approach) if approach >= 0.2 else 0.0
-        # Extra time is only for backing away from an aligned terminal
-        # stop. A missing line in a bend must not extend blind cornering.
         self.straight_end = len(self.steps) >= 3 and all(
             not s.junction and abs(s.steering) <= 8 and abs(s.offset) <= 0.40
             and abs(s.heading) <= 16 for s in self.steps[:3])
@@ -97,17 +84,7 @@ class ReverseDetector:
                                                  bottom_gap_ratio=0.07))
 
     def detect(self, image, branch):
-        d = self.lines.detect(image, branch=branch)
-        if d.stem_line is not None:
-            x1, y1, x2, y2 = d.stem_line
-            slope = (x2 - x1) / (y2 - y1)
-            height, width = image.shape[:2]
-            bottom = x2 + slope * (height - 1 - y2)
-            offset = 2 * (bottom / (width - 1) - self.lines.config.reference_x_fraction)
-            return replace(d, reason="reverse_stem", center_x=bottom, offset=offset,
-                           path_offset=offset, path_heading_degrees=degrees(atan(-slope)),
-                           path_line=d.stem_line, path_target=(bottom, height - 1))
-        return d
+        return self.lines.detect(image, branch=branch)
 
 
 def _feedback(offset, heading):
@@ -118,7 +95,7 @@ def _feedback(offset, heading):
 
 def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=None,
                  debug_dir=None, report=print, acquire_seconds=ENDPOINT_ACQUIRE_SECONDS):
-    """Stop on a confirmed aligned stem, loss of vision, or a bounded timeout."""
+    """Stop on a visible Y junction, loss of vision, or a bounded timeout."""
     if not 0 <= acquire_seconds <= 2:
         raise ValueError("Invalid endpoint acquisition time")
     started = monotonic()
@@ -127,14 +104,10 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
     replay_start = None
     seeking_endpoint = False
     acquire_limit = min(STARTUP_REPLAY_SECONDS, acquire_seconds)
-    frames = aligned = 0
+    frames = 0
     visible_frames = 0
     acquired = False
     last_phase = None
-    seen_stem = False
-    stem_started = None
-    extra_started = brake_started = None
-    target_y = None
     recent = deque(maxlen=120)
     reason = "reverse_timeout"
     try:
@@ -153,7 +126,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             visible = d.found and d.near_visible
             visible_frames = visible_frames + 1 if visible else 0
             # Latch acquisition. Later loss cannot restart the grace period.
-            if visible_frames >= 2 or d.reason in ("y_junction", "reverse_stem"):
+            if visible_frames >= 2 or d.reason == "y_junction":
                 acquired = True
             if frames == 1 and path.straight_end and d.reason == "no_candidate":
                 seeking_endpoint = True
@@ -174,37 +147,17 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                 phase = "endpoint"
                 steering = 0.0
                 throttle = -path.throttle
-            elif brake_started is not None:
-                if not visible or d.reason != "reverse_stem":
-                    stop = "stem_lost"
-                elif now - brake_started < 0.35:
-                    phase = "brake"
-                elif now - brake_started > 1.85:
-                    stop = "alignment_timeout"
-                else:
-                    phase = "correct"
-                    tolerance = min(0.15, d.bbox[2] / (frame.image.shape[1] - 1))
-                    if (d.junction_y >= target_y and abs(d.offset) <= tolerance
-                            and abs(d.path_heading_degrees) <= 8):
-                        aligned += 1
-                        if aligned >= 3:
-                            stop = "returned_to_y"
-                    elif d.junction_y >= frame.height * 0.60:
-                        stop = "alignment_limit"
-                    else:
-                        aligned = 0
-                        steering = max(-18, min(18, 30 * d.offset + 0.65 * d.path_heading_degrees))
-                        throttle = 0.10
-            elif extra_started is not None and not visible:
-                stop = "approach_lost"
+            elif visible and d.reason == "y_junction":
+                phase = "arrived"
+                stop = "returned_to_y"
             elif not visible:
-                if acquired and not seen_stem and edge.recovery in ("partial", "fragment"):
+                if acquired and edge.recovery in ("partial", "fragment"):
                     # A confirmed same-side stripe is still visible, even if
                     # replay ended. EdgeTracker bounds this by PARTIAL_SECONDS.
                     phase = "edge_replay"
                     steering = -edge.side * EDGE_STEERING
                     throttle = -path.throttle
-                elif (acquired and not seen_stem and edge.recovery == "hold"
+                elif (acquired and edge.recovery == "hold"
                       and step is not None and not step.junction):
                     phase = "edge_replay"
                     steering = 0.0
@@ -223,52 +176,17 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                     phase = "acquire"
                     steering = step.steering
                     throttle = -path.throttle
-            elif path.extra and (d.reason == "reverse_stem" or step is None or seen_stem):
-                if extra_started is None:
-                    extra_started = now
-                if d.reason == "reverse_stem" and not seen_stem:
-                    seen_stem = True
-                    target_y = min(d.junction_y, frame.height * 0.50)
-                if seen_stem and d.reason != "reverse_stem":
-                    stop = "stem_lost"
-                elif now - extra_started >= path.extra or (seen_stem and d.junction_y <= frame.height * 0.30):
-                    if seen_stem:
-                        phase = "brake"
-                        brake_started = now
-                    else:
-                        stop = "route_exhausted"
-                elif d.reason not in ("line", "y_junction", "reverse_stem") or edge.strength:
-                    stop = "approach_lost"
-                else:
-                    phase = "extend"
-                    steering = max(-10, min(10, _feedback(d.offset, d.path_heading_degrees))) if seen_stem else 0.0
-                    throttle = -path.throttle
-            elif d.reason == "reverse_stem":
-                phase = "align"
-                if not seen_stem:
-                    stem_started = now
-                    seen_stem = True
-                # Check both the position at the image bottom and alignment.
-                tolerance = min(0.15, d.bbox[2] / (frame.image.shape[1] - 1))
-                if abs(d.offset) <= tolerance and abs(d.path_heading_degrees) <= 8:
-                    aligned += 1
-                    if aligned >= 3:
-                        stop = "returned_to_y"
-                elif now - stem_started > 1.5:
-                    stop = "alignment_timeout"
-                else:
-                    aligned = 0
-                    steering = _feedback(d.offset, d.path_heading_degrees)
-                    throttle = -path.throttle
-            elif seen_stem:
-                stop = "stem_lost"
-            elif step is None:
-                stop = "route_exhausted"
+            elif d.reason not in ("line", "selected_branch"):
+                stop = d.reason
             else:
-                # Retrace curvature in reverse order, retaining steering sign.
-                steering = step.steering
-                if visible_frames >= 2 and d.reason == "line":
-                    phase = "assist"
+                if step is None:
+                    phase = "track"
+                    steering = _feedback(d.offset, d.path_heading_degrees)
+                else:
+                    steering = step.steering
+                    if visible_frames >= 2:
+                        phase = "assist"
+                if phase in ("assist", "track"):
                     # In reverse, right steering pans the front camera left.
                     # Release outward steering as the tape moves toward the
                     # edge. Never amplify it to chase a timed reference pose.
@@ -277,7 +195,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                     target = -edge.side * EDGE_STEERING
                     if edge.side * (steering - target) > 0:
                         steering += edge.strength * (target - steering)
-                throttle = -path.throttle
+                throttle = -TRACK_THROTTLE if phase == "track" else -path.throttle
 
             if steering is not None:
                 steering = max(-STEERING_LIMIT_DEGREES, min(STEERING_LIMIT_DEGREES, steering))
@@ -294,7 +212,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             sample = dict(frame_id=frame.frame_id, image=frame.image, detection=d,
                           age_seconds=age, steering_degrees=steering,
                           commanded_throttle=throttle, virtual_line_offset=d.offset,
-                          reverse=True, aligned_frames=aligned, reverse_phase=phase,
+                          reverse=True, reverse_phase=phase,
                           edge_strength=edge.strength, edge_recovery=edge.recovery,
                           replay_elapsed=replay_elapsed, motion_elapsed=elapsed,
                           replay_steering=step.steering if step and phase != "endpoint" else None,
@@ -305,7 +223,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                 recent.append(sample)
             if phase != last_phase or frames % 5 == 0 or stop:
                 report(f"reverse {frame.frame_id}: {d.reason}, phase={phase}, steering={steering}, "
-                       f"throttle={throttle}, aligned={aligned}, "
+                       f"throttle={throttle}, "
                        f"motion={elapsed:.2f}s, replay={replay_elapsed:.2f}s")
             last_phase = phase
             if stop:

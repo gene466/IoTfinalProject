@@ -160,45 +160,41 @@ class ReverseTests(unittest.TestCase):
             self.assertTrue(car.stopped)
             self.assertTrue(all(t < 0 for t, _ in car.commands[len(steps):]))
 
-    def test_replay_both_branches_and_stop_on_aligned_stem(self):
+    def test_replay_both_branches_and_stop_on_first_visible_fork(self):
         for branch, sign in (("left", -1), ("right", 1)):
             run = Run([tape(220), tape(), fork(210)] + [fork()] * 3)
             result = run.run(branch)
             self.assertEqual(result.reason, "returned_to_y")
-            self.assertEqual(result.frames, 6)
+            self.assertEqual(result.frames, 3)
             self.assertTrue(run.stopped)
-            self.assertEqual(len(run.commands), 3)
+            self.assertEqual(len(run.commands), 2)
             self.assertEqual(run.commands[0], (-0.10, 11 * sign))
             self.assertTrue(all(t < 0 and s * sign > 0 for t, s in run.commands))
-            self.assertEqual(run.samples[-1]["aligned_frames"], 3)
+            self.assertEqual(run.samples[-1]["reverse_phase"], "arrived")
 
-    def test_full_reverse_throttle_in_replay_and_alignment(self):
-        run = Run([tape(), fork(center=160, end=160)] + [fork()] * 3)
-        self.assertEqual(run.run(throttle=0.18).reason, "returned_to_y")
-        self.assertEqual([t for t, _ in run.commands], [-0.18, -0.18])
+    def test_full_reverse_throttle_and_immediate_stop(self):
+        run = Run([tape(), fork(center=160, end=160)])
+        self.assertEqual(run.run(throttle=0.20).reason, "returned_to_y")
+        self.assertEqual([t for t, _ in run.commands], [-0.20])
         with self.assertRaises(ValueError):
-            route(throttle=0.19)
+            route(throttle=0.21)
 
     def test_calibrated_reverse_matches_forward_duration(self):
         steps = [RouteStep(i * 100_000_000, 10, 0.15, i == 0, 0, 0) for i in range(5)]
         self.assertAlmostEqual(ReturnPath(steps, 0.18).ends[-1], 0.5)
 
-    def test_extended_approach_brakes_before_forward_alignment(self):
-        steps = [RouteStep(i * 100_000_000, 0, 0.15, i == 6, 0, 0) for i in range(10)]
-        path = ReturnPath(steps, 0.18)
-        self.assertEqual(path.extra, 0.45)
-        self.assertEqual(ReturnPath(steps, 0.18, extra_seconds=0).extra, 0)
-        for x in (95, 150):
-            car = Run([tape()] * 5 + [fork()] * 8 + [fork(110, x, x)] + [fork()] * 4)
-            with patch("navigation.reverse.monotonic", lambda: car.frame / 10), \
-                    patch("navigation.reverse.monotonic_ns", lambda: car.frame * 100_000_000):
-                result = reverse_to_y(car, ReverseDetector(), path, "right", 5,
-                                      drive=car, panel=car, report=lambda _: None)
-            self.assertEqual(result.reason, "returned_to_y")
-            self.assertEqual(car.samples[5]["reverse_phase"], "extend")
-            self.assertTrue(all(s["commanded_throttle"] is None for s in car.samples[9:13]))
-            self.assertEqual(car.commands[-1][0], 0.10)
-            self.assertGreater(car.commands[-1][1] * (x - 122), 0)
+    def test_track_until_fork_well_after_replay(self):
+        for branch, x in (("left", 95), ("right", 150)):
+            car = Run([tape()] * 12 + [tape(center=x, end=x)] * 20 + [fork(210)])
+            self.assertEqual(car.run(branch, throttle=0.20).reason, "returned_to_y")
+            self.assertEqual(len(car.commands), 32)
+            for sample in car.samples[:-1]:
+                expected = -0.15 if sample["reverse_phase"] == "track" else -0.20
+                self.assertEqual(sample["commanded_throttle"], expected)
+            for sample in car.samples[12:-1]:
+                self.assertEqual(sample["reverse_phase"], "track")
+                self.assertIsNone(sample["replay_steering"])
+                self.assertGreater(sample["steering_degrees"] * (x - 122), 0)
             self.assertTrue(car.stopped)
 
     def test_reverse_releases_turn_before_edge_even_during_recorded_fork(self):
@@ -225,31 +221,18 @@ class ReverseTests(unittest.TestCase):
         self.assertEqual(blank.run(throttle=0.12).reason, "edge_lost")
         self.assertEqual(len(blank.commands), 10)
 
-    def test_off_center_and_angled_stems_need_correction(self):
-        run = Run([fork(center=160, end=160), fork(center=122, end=152)] + [fork()] * 3)
-        self.assertEqual(run.run().reason, "returned_to_y")
-        self.assertEqual(len(run.commands), 2)
-        self.assertGreater(run.commands[0][1], 0)
-        self.assertLess(run.commands[1][1], 0)
-
-    def test_alignment_needs_consecutive_frames(self):
-        run = Run([fork(), fork(), fork(center=142, end=142)] + [fork()] * 3)
-        self.assertEqual(run.run().frames, 6)
-        self.assertTrue(run.stopped)
-
     def test_parallel_stripes_do_not_confirm_arrival(self):
         image = tape(120)
         image[:90, 30:50] = 20
         image[:90, 190:210] = 20
-        self.assertNotEqual(ReverseDetector().detect(image, "right").reason, "reverse_stem")
+        self.assertNotEqual(ReverseDetector().detect(image, "right").reason, "y_junction")
 
     def test_camera_loss_timeout_and_exhaustion_stop(self):
         blank = np.full((240, 320, 3), 225, np.uint8)
         for run, reason in [(Run([blank] * 8), "acquisition_timeout"),
                             (Run([tape()], age=0.3), "stale_frame"),
-                            (Run([fork(), tape()]), "stem_lost"),
-                            (Run([tape()] * 15), "route_exhausted"),
-                            (Run([fork(center=160, end=160)] * 20), "alignment_timeout")]:
+                            (Run([tape()] * 15 + [blank]), "no_candidate"),
+                            (Run([tape()] * 55), "reverse_timeout")]:
             self.assertEqual(run.run().reason, reason)
             self.assertTrue(run.stopped)
             self.assertIsNone(run.samples[-1]["steering_degrees"])
