@@ -1,5 +1,13 @@
 # bin01 實測指南
 
+## 底板倒桶（新版）
+
+Arduino 超聲波接 D7、底板 servo 訊號接 D9，servo 供電與 Arduino 共地。上傳 [ultrasonic_bin.ino](arduino/ultrasonic_bin/ultrasonic_bin.ino) 後，開機預設下 0° 關閉命令；RPi 串口送 `OPEN` 加換行會下 90°、送 `CLOSE` 加換行會下 0°。Arduino 持續輸出超聲波距離 JSON。
+
+RPi 執行 `python bridge.py --port /dev/ttyACM0 --endpoint HOST`。`--empty` 預設 13 cm（底板關、空桶）；`--floor` 預設 26 cm（底板開、看到地面）；`--full` 預設 5 cm。收到 cloud 的 MQTT `empty` 指令才開底板；距離連續兩筆達兩者中點 19.5 cm 後關底板。關閉後連續兩筆低於中點回報完成。若 20 秒內未達倒空距離，或關閉後 6 秒仍維持遠距離／無有效讀值，向 cloud 回報錯誤。這些距離是暫定值，請先實測。沒有 `--endpoint` 時只送桶狀態，不會收到倒桶指令。
+
+下方舊範例的 `--empty 35` 是先前測試值；倒桶測試請使用 13/26 cm 設定。
+
 UNO R3 → USB → Raspberry Pi OS → MQTT → AWS → Flutter。以下示範 Windows 電腦與已連網的 RPi，使用已存在的雪梨 smartwaste 堆疊。所有 RPi 指令以同一個普通使用者執行。範例中的 PI_USER、PI_IP 替換成實際值。RPi 上執行 whoami 和 hostname -I 可以確認。使用 scp 前請先在 RPi 啟用 SSH。
 
 ## 1. Windows 接線與上傳

@@ -58,10 +58,46 @@ class BackendTests(unittest.TestCase):
         self.send("car/car01/status", b.CAR, 4, status="idle", task_id=None)
         tid = task["task_id"]
         self.assertEqual(self.api("GET /vehicle")[1]["task_id"], tid)
-        for i, status in enumerate(["accepted", "in_progress", "completed", "accepted"]):
-            self.send("tasks/events", b.CAR, i+5, task_id=tid, status=status)
+        self.send("tasks/events", b.CAR, 5, task_id=tid, status="accepted")
+        self.send("tasks/events", b.CAR, 6, task_id=tid, status="in_progress")
+        self.send("tasks/events", b.CAR, 7, task_id=tid, status="completed")
+        self.assertEqual(b.read(tid, b.TASKS)["status"], "in_progress")
+        self.send("tasks/events", b.CAR, 8, task_id=tid, target="bin01", status="docked")
+        self.assertEqual(b.read(tid, b.TASKS)["dump_state"], "pending")
+        self.assertEqual(self.publish.call_args.args[1], "bin01")
+        self.send("bins/bin01/status", "bin01", 9, task_id=tid, command_id=tid,
+                  dump_result="completed")
+        self.assertEqual(b.read(tid, b.TASKS)["dump_state"], "completed")
+        self.assertEqual(self.publish.call_args.args[0]["command"], "depart")
+        self.send("tasks/events", b.CAR, 10, task_id=tid, status="completed")
+        self.send("tasks/events", b.CAR, 11, task_id=tid, status="accepted")
         self.assertIsNone(self.api("GET /vehicle")[1]["task_id"])
         self.assertEqual(self.api("GET /tasks/{task_id}", task_id=tid)[1]["status"], "completed")
+
+    def test_dump_failure_and_timeout(self):
+        _, task = self.api()
+        tid = task["task_id"]
+        self.send("tasks/events", b.CAR, 5, task_id=tid, status="accepted")
+        self.send("tasks/events", b.CAR, 6, task_id=tid, target="bin02", status="docked")
+        self.assertNotIn("dump_state", b.read(tid, b.TASKS))
+        self.send("tasks/events", b.CAR, 7, task_id=tid, target="bin01", status="docked")
+        self.send("bins/bin02/status", "bin02", 8, task_id=tid, command_id=tid,
+                  dump_result="completed")
+        self.assertEqual(b.read(tid, b.TASKS)["dump_state"], "pending")
+        self.send("bins/bin01/status", "bin01", 9, task_id=tid, command_id=tid,
+                  dump_result="failed", reason="close_timeout")
+        self.assertEqual(b.read(tid, b.TASKS)["reason"], "close_timeout")
+        self.assertEqual(b.read(tid, b.TASKS)["status"], "failed")
+
+    def test_cloud_dump_timeout(self):
+        _, task = self.api(token="timeout")
+        tid = task["task_id"]
+        self.send("tasks/events", b.CAR, 5, task_id=tid, status="accepted")
+        self.send("tasks/events", b.CAR, 6, task_id=tid, target="bin01", status="docked")
+        deadline = b.parse(b.read(tid, b.TASKS)["dump_expires_at"])
+        b.expire(deadline + timedelta(seconds=1))
+        self.assertEqual(b.read(tid, b.TASKS)["reason"], "dump_timeout")
+        self.assertEqual(self.publish.call_args.args[0]["command"], "abort")
 
     def test_denied(self):
         self.assertEqual(b.api_handler({"requestContext": {}}, None)["statusCode"], 401)

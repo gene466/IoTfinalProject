@@ -40,6 +40,7 @@ def permission(name, fn, service, source):
 
 ARN = "arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:"
 COMMAND = "smartwaste/car/car01/command"
+BIN_COMMANDS = [f"smartwaste/bins/{device}/command" for device in ("bin01", "bin02")]
 for name, field in [("Devices", "device_id"), ("Tasks", "task_id")]:
     add(name, "DynamoDB::Table", BillingMode="PAY_PER_REQUEST",
         KeySchema=[dict(AttributeName=field, KeyType="HASH")],
@@ -64,8 +65,11 @@ for name, handler in [("Rest", "api"), ("Ingest", "iot"), ("Check", "timeout")]:
     statements = [allow(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:ConditionCheckItem"],
                         [attr("Devices"), attr("Tasks")])]
     env = dict(DEVICE_TABLE=ref("Devices"), TASK_TABLE=ref("Tasks"))
-    if name == "Rest":
+    if name in ("Rest", "Ingest"):
         statements.append(allow("iot:Publish", sub(ARN + "topic/" + COMMAND)))
+        if name == "Ingest":
+            statements.append(allow("iot:Publish", [sub(ARN + "topic/" + topic)
+                                                     for topic in BIN_COMMANDS]))
         env["IOT_ENDPOINT"] = sub("https://${IotHost}")
     add(name + "Role", "IAM::Role", AssumeRolePolicyDocument=document(dict(
         Effect="Allow", Principal={"Service": "lambda.amazonaws.com"}, Action="sts:AssumeRole")),
@@ -107,6 +111,10 @@ for device in ("bin01", "bin02", "car01"):
     if car:
         statements.extend([allow("iot:Subscribe", sub(ARN + "topicfilter/" + COMMAND)),
                            allow("iot:Receive", sub(ARN + "topic/" + COMMAND))])
+    else:
+        command = f"smartwaste/bins/{device}/command"
+        statements.extend([allow("iot:Subscribe", sub(ARN + "topicfilter/" + command)),
+                           allow("iot:Receive", sub(ARN + "topic/" + command))])
     outputs[device + "Policy"] = add(device + "Policy", "IoT::Policy",
                                     PolicyDocument=document(*statements))
 

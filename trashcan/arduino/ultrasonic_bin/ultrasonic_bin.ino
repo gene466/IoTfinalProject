@@ -1,6 +1,22 @@
 #include <Arduino.h>
+#include <Servo.h>
 
 const byte SIG_PIN = 7;  // Grove Ultrasonic Ranger V2.0, shared trigger and echo
+const byte SERVO_PIN = 9;
+Servo bottomServo;
+
+void readCommand() {
+  if (!Serial.available()) return;
+  String command = Serial.readStringUntil('\n');
+  command.trim();
+  if (command == "OPEN") {
+    bottomServo.write(90);
+    Serial.println(F("{\"servo\":\"open\"}"));
+  } else if (command == "CLOSE") {
+    bottomServo.write(0);
+    Serial.println(F("{\"servo\":\"closed\"}"));
+  }
+}
 
 unsigned long readEcho() {
   pinMode(SIG_PIN, OUTPUT);
@@ -15,9 +31,13 @@ unsigned long readEcho() {
 
 void setup() {
   Serial.begin(115200);
+  Serial.setTimeout(50);
+  bottomServo.attach(SERVO_PIN);
+  bottomServo.write(0);
 }
 
 void loop() {
+  readCommand();
   unsigned long echoes[5];
   byte count = 0;
   for (byte i = 0; i < 5; ++i) {
@@ -31,6 +51,7 @@ void loop() {
       echoes[j] = us;
     }
     delay(100);
+    readCommand();
   }
   if (count >= 3) {
     float cm = (echoes[(count - 1) / 2] + echoes[count / 2]) / 116.0;

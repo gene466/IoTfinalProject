@@ -67,3 +67,17 @@ main.py follow-line
 - **Codex 不得代使用者執行任何 Git 指令**，包括只讀的狀態／歷史查詢、加入、提交、拉取及推送。除非使用者日後明確修改這項要求，所有 Git 操作只提供建議指令，由使用者自己執行。
 - `.local_codex/` 和 `.localCodex/` 是本機專用資料夾，**不得加入、提交或推送至任何 Git 倉庫**。換電腦若需要其中筆記，請私下傳輸並維持排除。這份根目錄文件已記錄關鍵限制，因此下一位 Codex 即使沒有該資料夾，也要遵守。
 - 每次修改專案檔案後，回覆中提供可複製的 `cd`、僅列本次明確檔案的 `git add -- ...`、以及同時包含 title 和 body 的 `git commit -m "..." -m "..."`。不要建議 `git add .` 或 `git add -A`。
+
+## 垃圾桶倒桶流程與未來車端介面（2026-12-19）
+
+本輪沒有修改 `car/`。使用者的 `POST /collect` 只建立高階收運任務；車到指定垃圾桶對接後，cloud 才透過 MQTT `smartwaste/bins/{bin_id}/command` 發出 `empty`。垃圾桶 Arduino D9 控制底板 servo：0° 關、90° 開；超聲波在 D7。RPi `trashcan/bridge.py` 的 `--empty` 預設 13 cm（底板關、空桶），`--floor` 預設 26 cm（底板開、看到地面），`--full` 預設 5 cm。請按實測修正。連續兩筆距離達兩者中點 19.5 cm 後下 `CLOSE`；關閉後連續兩筆低於中點回報完成。20 秒內無法判定倒空則關底板並報 `empty_timeout`；關閉後 6 秒仍無法判定距離恢復則報 `close_timeout`。這是 demo 的超聲波推定，沒有底板閉合感測器。
+
+未來車端需訂閱 `smartwaste/car/car01/command`。原有 `collect` 指令包含 `task_id`、`target`、`expires_at`。車端依序發佈 `accepted`、`in_progress`，到桶並完成對接時發佈 `docked` 到 `smartwaste/tasks/events`：
+
+```json
+{"device_id":"car01","task_id":"<task_id>","target":"bin01","status":"docked","timestamp":"2026-12-19T10:00:00Z"}
+```
+
+cloud 核對目前任務與目標桶後，下達 `{"command":"empty","task_id":"<task_id>","command_id":"<task_id>","expires_at":"..."}`。垃圾桶在既有 `smartwaste/bins/{bin_id}/status` 回報 `{"device_id":"bin01","task_id":"<task_id>","command_id":"<task_id>","dump_result":"completed","timestamp":"..."}`；失敗時 `dump_result` 為 `failed` 並附 `reason`。完成後 cloud 才向車端發 `{"command":"depart","task_id":"<task_id>","target":"bin01"}`；失敗時發 `abort`，任務標記 `failed`。車收到 `depart`、完成運輸後再向 `smartwaste/tasks/events` 發 `completed`。垃圾桶完成前送來的車端 `completed` 會被忽略。車端實作時使用相同 task_id，並處理 MQTT QoS 1 的重複訊息。
+
+目前以 [cloud/simulate_car.py](cloud/simulate_car.py) 代替車端：先在 CloudShell 執行 `python3 simulate_car.py --bin-id bin01 --event idle` 建立車端在線狀態；建立 `/collect` 任務後，執行 `python3 simulate_car.py --task-id <task_id> --bin-id bin01 --event arrive`；看到 `depart` 後執行相同指令但改為 `--event completed`。若要模擬車端失敗則用 `--event failed`。此腳本只發車端事件，不操作 `car/`。

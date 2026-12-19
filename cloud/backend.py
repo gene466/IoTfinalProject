@@ -98,6 +98,8 @@ def percent(value):
 def progress(task, car, status, at, reason=None):
     if task["status"] in END or car.get("task_id") != task["task_id"]:
         return
+    if status == "completed" and task.get("requires_dump") and task.get("dump_state") != "completed":
+        return
     if at < parse(task["updated_at"]):
         return
     if status != "failed" and STEPS.index(status) <= STEPS.index(task["status"]):
@@ -121,9 +123,16 @@ def ingest(event, now):
     if topic == "smartwaste/tasks/events" and key == CAR:
         task = read(event["task_id"], TASKS)
         if task:
-            progress(task, read(CAR), event["status"], at)
+            car = read(CAR)
+            if event["status"] == "docked":
+                docked(task, car, event, at)
+            else:
+                progress(task, car, event["status"], at, event.get("reason"))
         return
     if key in BINS and topic == f"smartwaste/bins/{key}/status":
+        if "dump_result" in event:
+            dump_result(event, at)
+            return
         level = percent(event["fill_level"])
         distance = event.get("distance_cm")
         if distance is not None:
@@ -145,10 +154,56 @@ def ingest(event, now):
     save({**old, **fields, "device_id": key, "updated_at": iso(at)})
 
 
-def publish(command):
+def publish(command, target=CAR):
     client = boto3.client("iot-data", endpoint_url=os.environ["IOT_ENDPOINT"])
-    client.publish(topic=f"smartwaste/car/{CAR}/command", qos=1, retain=False,
+    topic = (f"smartwaste/car/{CAR}/command" if target == CAR
+             else f"smartwaste/bins/{target}/command")
+    client.publish(topic=topic, qos=1, retain=False,
                    payload=json.dumps(command).encode())
+
+
+def docked(task, car, event, at):
+    if (car.get("task_id") != task["task_id"] or task["status"] not in ("accepted", "in_progress")
+            or event.get("target") != task["target"] or not task.get("requires_dump")):
+        return
+    if task.get("dump_state") == "completed":
+        publish(dict(command="depart", task_id=task["task_id"], target=task["target"]))
+        return
+    if task.get("dump_state") == "pending":
+        publish(dict(command="empty", task_id=task["task_id"], command_id=task["task_id"],
+                     expires_at=task["dump_expires_at"]), task["target"])
+        return
+    expires = iso(at + timedelta(seconds=45))
+    task.update(status="in_progress", dump_state="pending", dump_expires_at=expires,
+                updated_at=iso(at))
+    save(task)
+    publish(dict(command="empty", task_id=task["task_id"], command_id=task["task_id"],
+                 expires_at=expires), task["target"])
+
+
+def dump_result(event, at):
+    task = read(event["task_id"], TASKS)
+    if (not task or task.get("target") != event["device_id"]
+            or event.get("command_id") != task["task_id"]):
+        return
+    car = read(CAR)
+    if car.get("task_id") != task["task_id"]:
+        return
+    if task.get("dump_state") == "completed" and event["dump_result"] == "completed":
+        publish(dict(command="depart", task_id=task["task_id"], target=task["target"]))
+        return
+    if task.get("dump_state") != "pending":
+        return
+    if event["dump_result"] == "completed":
+        task.update(dump_state="completed", updated_at=iso(at))
+        save(task)
+        publish(dict(command="depart", task_id=task["task_id"], target=task["target"]))
+    elif event["dump_result"] == "failed":
+        task["dump_state"] = "failed"
+        progress(task, car, "failed", at, event.get("reason", "dump_failed"))
+        publish(dict(command="abort", task_id=task["task_id"], target=task["target"]))
+    else:
+        raise ValueError("invalid dump result")
 
 
 def collect(target, task_id, now):
@@ -173,7 +228,7 @@ def collect(target, task_id, now):
     if battery is not None and battery < 20:
         raise Problem(409, "low_battery")
     expires = iso(now + timedelta(seconds=30))
-    task = dict(task_id=task_id, target=target, status="requested",
+    task = dict(task_id=task_id, target=target, status="requested", requires_dump=True,
                 updated_at=iso(now), expires_at=expires)
     car.update(task_id=task_id, target=target)
     car.pop("online")
@@ -192,9 +247,14 @@ def expire(now):
         return
     task = read(car["task_id"], TASKS)
     deadline = (parse(task["expires_at"]) if task["status"] == "requested"
+                else parse(task["dump_expires_at"]) if task.get("dump_state") == "pending"
                 else parse(task["updated_at"]) + timedelta(minutes=10))
     if now > deadline:
-        progress(task, car, "failed", now, "timeout")
+        dumping = task.get("dump_state") == "pending"
+        progress(task, car, "failed", now,
+                 "dump_timeout" if dumping else "timeout")
+        if dumping:
+            publish(dict(command="abort", task_id=task["task_id"], target=task["target"]))
 
 
 def retry(action):

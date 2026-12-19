@@ -1,5 +1,11 @@
 # 智慧清運 Cloud
 
+## 對接後倒桶流程（2026-12-19）
+
+現有 `POST /collect` 是使用者的高階收運請求，不提供直接開底板的 HTTP API。車端在 `smartwaste/tasks/events` 回報 `docked`，cloud 核對 `task_id` 與 `target` 後向 `smartwaste/bins/{bin_id}/command` 發 `empty`。垃圾桶在既有 status topic 回報 `dump_result=completed` 或 `failed`（失敗附 `reason`）。完成後 cloud 向車端 command topic 發 `depart`，失敗時發 `abort`。倒桶待回報逾時 45 秒會將任務標成 `failed`；排程每分鐘檢查一次。車端在收到 `depart` 並完成運輸後再送 `completed`。完整訊息格式見根目錄 [HANDOFF.md](../HANDOFF.md)。
+
+這一輪沒有修改 `car/`。CloudShell 上傳新版 `stack.json` 與 [simulate_car.py](simulate_car.py)，部署堆疊後，先執行 `python3 simulate_car.py --bin-id bin01 --event idle` 模擬車端在線，再於 30 秒內透過現有 App 的收運按鈕建立任務，取得 `task_id`。執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event arrive` 會模擬 `accepted`、`in_progress`、`docked`。垃圾桶回報完成、看到車端 MQTT `depart` 後，再執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event completed`。桶端需先上傳新 Arduino 程式並啟動 `bridge.py --endpoint HOST`。
+
 本目錄獨立於 Flutter。所有指令在專案根目錄 IoTfinalProject 執行，AWS 操作則在 CloudShell 執行。初版支援手動派車，手機 UI 仍使用模擬資料。
 
 ## 第一次部署到 AWS
