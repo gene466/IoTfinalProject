@@ -14,6 +14,8 @@ CORNER_STEERING_DEGREES = 30.0
 CORNER_TIMEOUT_SECONDS = 4.0
 CORNER_LINE_LOSS_SECONDS = 0.5
 CORNER_MIN_TURN_SECONDS = 1.5
+BRANCH_THROTTLE_LIMIT = 0.10
+ALIGNMENT_DEGREES = 10.0
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
     branch_seen = False
     branch_complete = False
     aligned_frames = 0
+    settling = False
     last_branch_x = None
     last_frame_ns = None
     recent = deque(maxlen=120) if debug_dir is not None else None
@@ -130,12 +133,18 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                         virtual_line_offset = blended
                     heading = detection.path_heading_degrees
                     single = detection.reason == "line" or getattr(detection, "single_track", False)
-                    aligned = (single and heading is not None and abs(heading) <= 10
+                    aligned = (single and heading is not None and abs(heading) <= ALIGNMENT_DEGREES
                                and abs(detection.offset) <= 0.25)
                     aligned_frames = aligned_frames + 1 if aligned else 0
+                    # Latch once the arm straightens or the car has already
+                    # turned past it. A later swing must not restore turn gain.
+                    if single and heading is not None and side * heading <= ALIGNMENT_DEGREES:
+                        settling = True
                 elif not exiting:
                     aligned_frames = 0
-                steering = controller.update(virtual_line_offset, dt=dt, unwind=exiting)
+                    settling = False
+                steering = controller.update(virtual_line_offset, dt=dt, unwind=exiting,
+                                             tracking=settling)
                 if aligned_frames >= 3:
                     branch_complete = True
                     aligned_frames = 0
@@ -151,11 +160,15 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 if branch_seen:
                     last_branch_x = getattr(detection, "center_x", None)
                 commanded_throttle = throttle
-                if branch_seen:
-                    turn_throttle = min(throttle, 0.10)
+                # A zero crossing during oscillation is not a stable straight.
+                if settling:
+                    commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
+                elif branch_seen:
+                    turn_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
                     turn_fraction = min(1.0, abs(steering) / 20.0)
                     commanded_throttle -= (throttle - turn_throttle) * turn_fraction
             if sample is not None:
+                sample["exit_tracking"] = settling
                 sample["steering_degrees"] = steering
                 sample["commanded_throttle"] = commanded_throttle
                 sample["virtual_line_offset"] = (virtual_line_offset
@@ -178,7 +191,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                         path_text += f", heading={heading:+.0f} deg"
                 report(f"frame {frame.frame_id}: offset={offset_text}, "
                        f"steering={steering:+.1f} deg, throttle={commanded_throttle:.2f}, "
-                       f"corner={corner_direction}"
+                       f"corner={corner_direction}, exit_tracking={settling}"
                        f"{branch_text}{path_text}, reason={detection.reason}")
         return FollowResult("duration_complete", frames, monotonic() - started)
     finally:

@@ -5,6 +5,10 @@ from math import isfinite
 from navigation.actuators.drive import STEERING_LIMIT_DEGREES
 
 
+# Limit both P and D together, preserving the chosen derivative time.
+EXIT_KP_LIMIT = 14.0
+
+
 class SteeringController:
     """Bounded PID steering controller with a deadband and output smoothing."""
 
@@ -33,7 +37,8 @@ class SteeringController:
         self._integral = 0.0
         self._previous_error = None
 
-    def update(self, line_offset: float, dt: float = 1 / 15, *, unwind: bool = False) -> float:
+    def update(self, line_offset: float, dt: float = 1 / 15, *,
+               unwind: bool = False, tracking: bool = False) -> float:
         """Positive image offset steers right; negative steers left."""
         if not isfinite(line_offset) or not -1 <= line_offset <= 1:
             raise ValueError("line_offset must be finite and between -1 and 1")
@@ -43,8 +48,9 @@ class SteeringController:
         derivative = (0.0 if self._previous_error is None
                       else (error - self._previous_error) / dt)
         proposed_integral = self._integral + error * dt
-        target = (self.kp * error + self.ki * proposed_integral
-                  + self.kd * derivative)
+        scale = min(1.0, EXIT_KP_LIMIT / self.kp) if tracking else 1.0
+        target = (scale * (self.kp * error + self.kd * derivative)
+                  + self.ki * proposed_integral)
         if abs(target) <= STEERING_LIMIT_DEGREES or target * error < 0:
             self._integral = proposed_integral
         else:

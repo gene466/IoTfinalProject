@@ -124,6 +124,25 @@ class NavigationTests(unittest.TestCase):
             self.assertEqual(len(drive.commands), 9)
             self.assertEqual(drive.stops, 1)
 
+    def test_zero_crossing_does_not_restore_turn_gain_or_accelerate(self):
+        for throttle in (0.09, 0.15):
+            samples = iter([
+                detection(reason="y_junction", path_offset=0.8, center_x=122, junction_y=90),
+                detection(reason="line", center_x=122, path_offset=0, path_heading_degrees=0),
+                detection(reason="line", center_x=122, path_offset=-0.5, path_heading_degrees=-30),
+                detection(reason="line", center_x=122, path_offset=0.5, path_heading_degrees=30),
+                detection(False, False, None, "no_candidate"),
+            ])
+            drive = FakeDrive()
+            result = follow_line(FakeCamera(), SimpleNamespace(detect=lambda *a, **kw: next(samples)),
+                                 SteeringController(kp=30, smoothing=1), 1, throttle,
+                                 drive=drive, report=lambda _: None, branch="right")
+            self.assertEqual(result.reason, "no_candidate")
+            self.assertEqual(drive.commands[0][1], 24)
+            self.assertEqual([round(angle, 2) for _, angle in drive.commands[1:]], [0, -7, 4.2])
+            self.assertTrue(all(t == min(throttle, 0.10) for t, _ in drive.commands[1:]))
+            self.assertEqual(drive.stops, 1)
+
     def test_branch_slows_for_large_steering(self) -> None:
         class BranchDetector:
             def detect(self, _image, branch):
