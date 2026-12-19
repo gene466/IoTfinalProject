@@ -61,7 +61,7 @@ async function show(index) {
   seek.value = index
   el('position').textContent = (index+1) + ' / ' + (+seek.max+1)
   const d = info.detection
-  const phases = {acquire:'起步尋線', replay:'軌跡回放', assist:'視覺輔助',
+  const phases = {endpoint:'終點直退尋線', acquire:'起步尋線', replay:'軌跡回放', assist:'視覺輔助',
                   edge_replay:'邊緣回放', align:'對正 ' + info.aligned_frames + '/3', stop:'停止'}
   const recovery = {partial:'側邊追蹤', fragment:'全圖尋線', hold:'短暫出框'}
   el('phase').textContent = info.reverse ? '倒車 · ' + phases[info.reverse_phase] :

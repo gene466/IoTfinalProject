@@ -211,6 +211,39 @@ class ReverseTests(unittest.TestCase):
         self.assertEqual(run.run(duration=0.25).reason, "reverse_timeout")
         self.assertTrue(run.stopped)
 
+    def run_from_endpoint(self, images, limit=1.25):
+        car = Run(images)
+        # Last three commands match a straight stop. The whole route is
+        # shorter than the search, so consuming it early would lose the Y.
+        steps = [RouteStep(i * 100_000_000, angle, 0.1, i == 0, 0.10, -3)
+                 for i, angle in enumerate((19, 10, 2.4, 1.9, 1.4))]
+        with patch("navigation.reverse.monotonic", lambda: car.frame / 10), \
+                patch("navigation.reverse.monotonic_ns", lambda: car.frame * 100_000_000):
+            result = reverse_to_y(car, ReverseDetector(), ReturnPath(steps, 0.15),
+                                  "right", 5, drive=car, panel=car,
+                                  acquire_seconds=limit, report=lambda _: None)
+        self.assertTrue(car.stopped)
+        return car, result
+
+    def test_late_tape_does_not_consume_turn_commands(self):
+        blank = np.full_like(tape(), 225)
+        car, result = self.run_from_endpoint([blank] * 9 + [tape(210), tape(190)] + [fork()] * 3)
+        self.assertEqual(result.reason, "returned_to_y")
+        self.assertEqual(car.commands[:10], [(-0.15, 0.0)] * 10)
+        self.assertEqual(car.commands[10], (-0.15, 1.4))
+        self.assertEqual(car.samples[10]["replay_elapsed"], 0)
+        self.assertAlmostEqual(car.samples[10]["motion_elapsed"], 1.0)
+
+    def test_endpoint_search_is_bounded_and_can_be_disabled(self):
+        blank = np.full_like(tape(), 225)
+        for limit, count in ((0, 0), (0.5, 5), (1.25, 13)):
+            car, result = self.run_from_endpoint([blank] * 15, limit)
+            self.assertEqual(result.reason, "acquisition_timeout")
+            self.assertEqual(len(car.commands), count)
+        car, result = self.run_from_endpoint([blank, tape(), blank, tape(), blank, blank], 0.5)
+        self.assertEqual(result.reason, "acquisition_timeout")
+        self.assertEqual(len(car.commands), 5)
+
     def test_blank_start_replays_then_uses_visible_tape(self):
         blank = np.full_like(tape(), 225)
         shifted = tape(center=165, end=165)

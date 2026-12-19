@@ -57,11 +57,14 @@ def follow_line_command(args) -> int:
                     returning = True
             if returning:
                 if args.drive:
+                    limit = args.reverse_acquire_seconds if path.straight_end else min(0.5, args.reverse_acquire_seconds)
+                    print(f"Reverse startup: straight_end={path.straight_end}, search limit={limit:.2f}s")
                     input("Motor stopped. Reverse may start without visible tape. "
                           "Check rear clearance and endpoint. "
                           "Press Enter to REVERSE or Ctrl+C to cancel: ")
                 result = reverse_to_y(camera, ReverseDetector(), path, args.branch,
                                       args.duration, drive=guarded_drive, panel=panel,
+                                      acquire_seconds=args.reverse_acquire_seconds,
                                       debug_dir=args.debug_dir / "reverse" if args.debug_dir else None)
         if panel:
             print(f"Stopped: {result.reason}")
@@ -85,6 +88,8 @@ def main() -> int:
     common.add_argument("--drive", action="store_true", help="enable motor and steering")
     common.add_argument("--reverse-throttle", type=float, default=0.15,
                         help="reverse magnitude, 0.09 to 0.15 (default 0.15)")
+    common.add_argument("--reverse-acquire-seconds", type=float, default=1.25,
+                        help="time to find tape after a straight endpoint stop (0 to 2, default 1.25)")
     common.add_argument("--reverse-time-scale", type=float, default=1.0,
                         help="scale reverse replay duration, 0.5 to 2")
     common.add_argument("--panel", action="store_true",
@@ -122,6 +127,8 @@ def main() -> int:
     if args.command in ("follow-line", "reverse-to-y"):
         if not 0.09 <= args.reverse_throttle <= 0.15:
             parser.error("--reverse-throttle must be between 0.09 and 0.15")
+        if not 0 <= args.reverse_acquire_seconds <= 2:
+            parser.error("--reverse-acquire-seconds must be between 0 and 2")
         if not 0.5 <= args.reverse_time_scale <= 2:
             parser.error("--reverse-time-scale must be between 0.5 and 2")
         if args.command == "follow-line" and args.return_to_y and not args.branch:

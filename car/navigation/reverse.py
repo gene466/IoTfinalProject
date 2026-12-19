@@ -19,6 +19,7 @@ from navigation.navigator import FollowResult, MAX_FRAME_AGE_SECONDS, RouteStep,
 
 # The forward-facing camera may see only floor just beyond the tape end.
 STARTUP_REPLAY_SECONDS = 0.5
+ENDPOINT_ACQUIRE_SECONDS = 1.25
 
 
 def load_route(path: Path, branch: str):
@@ -63,6 +64,11 @@ class ReturnPath:
             raise ValueError("Forward run must have passed a visible Y junction")
         self.throttle = throttle
         self.steps = list(reversed(steps[forks[0]:]))
+        # Extra time is only for backing away from an aligned terminal
+        # stop. A missing line in a bend must not extend blind cornering.
+        self.straight_end = len(self.steps) >= 3 and all(
+            not s.junction and abs(s.steering) <= 8 and abs(s.offset) <= 0.40
+            and abs(s.heading) <= 16 for s in self.steps[:3])
         self.ends = []
         elapsed = 0.0
         for i in range(len(steps) - 1, forks[0] - 1, -1):
@@ -135,11 +141,16 @@ def _feedback(offset, heading):
 
 
 def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=None,
-                 debug_dir=None, report=print):
+                 debug_dir=None, report=print, acquire_seconds=ENDPOINT_ACQUIRE_SECONDS):
     """Stop on a confirmed aligned stem, loss of vision, or a bounded timeout."""
+    if not 0 <= acquire_seconds <= 2:
+        raise ValueError("Invalid endpoint acquisition time")
     started = monotonic()
     edges = EdgeTracker()
     first_motion = None
+    replay_start = None
+    seeking_endpoint = False
+    acquire_limit = min(STARTUP_REPLAY_SECONDS, acquire_seconds)
     frames = aligned = 0
     visible_frames = 0
     acquired = False
@@ -158,7 +169,6 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             now = monotonic()
             age = (monotonic_ns() - frame.received_at_ns) / 1e9
             elapsed = 0 if first_motion is None else now - first_motion
-            step = path.at(elapsed)
             steering = throttle = None
             stop = None
             phase = "replay"
@@ -168,10 +178,25 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             # Latch acquisition. Later loss cannot restart the grace period.
             if visible_frames >= 2 or d.reason in ("y_junction", "reverse_stem"):
                 acquired = True
+            if frames == 1 and path.straight_end and d.reason == "no_candidate":
+                seeking_endpoint = True
+                acquire_limit = acquire_seconds
+            # Only start the recorded route after reaching the last camera
+            # position that had tape. A single noisy frame cannot start it.
+            if replay_start is None and (not seeking_endpoint or acquired):
+                replay_start = now
+            replay_elapsed = 0.0 if replay_start is None else now - replay_start
+            step = path.at(replay_elapsed)
             if not 0 <= age <= MAX_FRAME_AGE_SECONDS:
                 stop = "stale_frame"
             elif now - started >= duration:
                 stop = "reverse_timeout"
+            elif seeking_endpoint and not acquired and elapsed >= acquire_limit:
+                stop = "acquisition_timeout"
+            elif seeking_endpoint and not acquired and (visible or d.reason == "no_candidate"):
+                phase = "endpoint"
+                steering = 0.0
+                throttle = -path.throttle
             elif not visible:
                 if (acquired and not seen_stem and edge.recovery
                         and step is not None and not step.junction):
@@ -186,7 +211,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                     stop = d.reason
                 elif step is None:
                     stop = "route_exhausted"
-                elif elapsed >= STARTUP_REPLAY_SECONDS or step.junction:
+                elif elapsed >= acquire_limit or step.junction:
                     stop = "acquisition_timeout"
                 else:
                     # Do not invent a straight segment or advance beyond the
@@ -244,7 +269,8 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                           commanded_throttle=throttle, virtual_line_offset=d.offset,
                           reverse=True, aligned_frames=aligned, reverse_phase=phase,
                           edge_strength=edge.strength, edge_recovery=edge.recovery,
-                          replay_steering=step.steering if step else None,
+                          replay_elapsed=replay_elapsed, motion_elapsed=elapsed,
+                          replay_steering=step.steering if step and phase != "endpoint" else None,
                           correction_degrees=correction)
             if panel is not None:
                 panel.submit(frame.received_at_ns, sample)
@@ -252,7 +278,8 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                 recent.append(sample)
             if phase != last_phase or frames % 5 == 0 or stop:
                 report(f"reverse {frame.frame_id}: {d.reason}, phase={phase}, steering={steering}, "
-                       f"throttle={throttle}, aligned={aligned}")
+                       f"throttle={throttle}, aligned={aligned}, "
+                       f"motion={elapsed:.2f}s, replay={replay_elapsed:.2f}s")
             last_correction = correction
             last_phase = phase
             if stop:

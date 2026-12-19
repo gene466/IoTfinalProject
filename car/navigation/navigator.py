@@ -158,7 +158,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     # For a return run leave a visible segment for the front
                     # camera instead of driving until all evidence disappears.
                     if (route is not None and settling and detection.reason == "line"
-                            and detection.bbox[3] <= frame.height * 0.35
+                            and detection.bbox[3] <= frame.height * 0.46
                             and abs(detection.offset) < 0.35
                             and abs(detection.path_heading_degrees) <= 15):
                         return FollowResult("short_line", frames, monotonic() - started)
