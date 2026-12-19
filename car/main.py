@@ -138,7 +138,7 @@ def main() -> int:
                     sleep(0.5)
 
                     print("Backward: throttle=-0.15")
-                    drive.set_throttle(-0.2)
+                    drive.set_throttle(-0.18)
                     sleep(3)
 
                 finally:
