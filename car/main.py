@@ -78,6 +78,7 @@ def follow_line_command(args) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Raspberry Pi car controller")
     commands = parser.add_subparsers(dest="command")
+    commands.add_parser("drive-test", help="drive forward for 3 seconds and backward for 3 seconds")
     drive_check = commands.add_parser(
         "drive-check", help="briefly test the motor and steering with wheels raised"
     )
@@ -122,6 +123,32 @@ def main() -> int:
 
     if args.command is None:
         parser.print_help()
+        return 0
+    if args.command == "drive-test":
+        try:
+            with DriveController() as drive:
+                try:
+                    drive.set_steering(0.0)
+
+                    print("Forward: throttle=0.15")
+                    drive.set_throttle(0.15)
+                    sleep(3)
+
+                    drive.stop()
+                    sleep(0.5)
+
+                    print("Backward: throttle=-0.15")
+                    drive.set_throttle(-0.15)
+                    sleep(3)
+
+                finally:
+                    drive.stop()
+                    print("Motor stopped")
+
+        except KeyboardInterrupt:
+            print("\nDrive test interrupted.")
+            return 130
+
         return 0
 
     if args.command in ("follow-line", "reverse-to-y"):
