@@ -116,6 +116,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
     last_phase = None
     recent = deque(maxlen=120)
     reason = "reverse_timeout"
+    junction_image = None
     try:
         while monotonic() - started < duration:
             frame = camera.capture_frame()
@@ -156,6 +157,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             elif d.found and d.reason == "y_junction":
                 phase = "arrived"
                 stop = "returned_to_y"
+                junction_image = frame.image.copy()
             elif not visible:
                 if acquired and edge.recovery in ("partial", "fragment"):
                     # A confirmed same-side stripe is still visible, even if
@@ -240,4 +242,4 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             drive.stop()
         if debug_dir is not None:
             _write_debug_frames(debug_dir, recent)
-    return FollowResult(reason, frames, monotonic() - started)
+    return FollowResult(reason, frames, monotonic() - started, junction_image)

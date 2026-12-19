@@ -9,19 +9,21 @@ from time import sleep
 from navigation.actuators import DriveController
 
 
-def run_after_y(args, camera, path, drive, panel):
-    from navigation.after_y import enter_left_branch, enter_right_branch, reverse_to_start
+def run_after_y(args, camera, path, drive, panel, junction_image=None):
+    from navigation.after_y import (enter_center_branch, enter_left_branch,
+                                    enter_right_branch, reverse_to_start)
 
     if drive is not None:
-        input(f"Stopped at Y. Check clearance for {args.after_y}. "
+        input(f"Stopped at the junction. Check clearance for {args.after_y}. "
               "Press Enter to continue or Ctrl+C to cancel: ")
     options = dict(drive=drive, panel=panel,
                    debug_dir=args.debug_dir / "after_y" if args.debug_dir else None)
     if args.after_y == "home":
         return reverse_to_start(camera, path, args.duration, **options)
-    enter = enter_left_branch if args.after_y == "left" else enter_right_branch
+    enter = {"left": enter_left_branch, "center": enter_center_branch,
+             "right": enter_right_branch}[args.after_y]
     return enter(camera, args.duration, throttle=args.throttle, kp=args.kp,
-                 left_turn_scale=args.left_turn_scale, **options)
+                 left_turn_scale=args.left_turn_scale, junction_image=junction_image, **options)
 
 
 def follow_line_command(args) -> int:
@@ -84,7 +86,8 @@ def follow_line_command(args) -> int:
                                       acquire_seconds=args.reverse_acquire_seconds,
                                       debug_dir=args.debug_dir / "reverse" if args.debug_dir else None)
                 if result.reason == "returned_to_y" and args.after_y:
-                    result = run_after_y(args, camera, path, guarded_drive, panel)
+                    result = run_after_y(args, camera, path, guarded_drive, panel,
+                                         junction_image=result.junction_image)
                     success = ("start_estimated",) if args.after_y == "home" else (
                         "duration_complete", "short_line")
         if panel:
@@ -108,8 +111,8 @@ def main() -> int:
     drive_check.add_argument("--duration", type=float, default=1.0, help="seconds, at most 5")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--drive", action="store_true", help="enable motor and steering")
-    common.add_argument("--after-y", choices=("left", "right", "home"),
-                        help="after returning to the Y, enter an arm or reverse along the stem")
+    common.add_argument("--after-y", choices=("left", "center", "right", "home"),
+                        help="after returning to the junction, enter an arm or reverse along the stem")
     common.add_argument("--left-turn-scale", type=float, default=1.15,
                         help="left fork entry multiplier only (0.8 to 1.5, default 1.15)")
     common.add_argument("--throttle", type=float, default=0.10,
@@ -131,12 +134,12 @@ def main() -> int:
                                   help="backtrack a previous forward panel recording")
     reverse.add_argument("--route", type=Path, required=True, help="panel directory or frames.jsonl")
     reverse.add_argument("--duration", type=float, default=10.0)
-    reverse.add_argument("--branch", choices=("left", "right"), required=True)
+    reverse.add_argument("--branch", choices=("left", "center", "right"), required=True)
     follow = commands.add_parser(
         "follow-line", parents=[common], help="follow a black line, camera-only unless --drive"
     )
-    follow.add_argument("--branch", choices=("left", "right"),
-                        help="select a branch when the camera sees a Y junction")
+    follow.add_argument("--branch", choices=("left", "center", "right"),
+                        help="select an outgoing arm at the junction")
     follow.add_argument("--return-to-y", action="store_true",
                         help="keep the forward trace and offer a reverse run after stopping")
     follow.add_argument("--duration", type=float, default=3.0, help="seconds, at most 10")

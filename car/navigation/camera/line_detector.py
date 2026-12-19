@@ -1,4 +1,4 @@
-"""Measure tape geometry, including both arms and the optional stem of a fork.
+"""Measure tape geometry, including outgoing arms and the optional stem of a fork.
 
 This module only reports image measurements. It never controls the car.
 """
@@ -73,7 +73,8 @@ class LineDetector:
     def __init__(self, config: DetectorConfig | None = None) -> None:
         self.config = config or DetectorConfig()
 
-    def detect(self, image_rgb: np.ndarray, branch: str | None = None) -> LineDetection:
+    def detect(self, image_rgb: np.ndarray, branch: str | None = None,
+               *, previous_path=None) -> LineDetection:
         if (
             image_rgb.ndim != 3
             or image_rgb.shape[2] != 3
@@ -94,15 +95,32 @@ class LineDetector:
         threshold = max(1, int(min(otsu_threshold, background * self.config.max_dark_ratio)))
         mask = np.where(gray <= threshold, 255, 0).astype(np.uint8)
         if branch is not None:
-            if branch not in ("left", "right", "stem"):
-                raise ValueError("branch must be left, right or stem")
+            if branch not in ("left", "center", "right", "stem"):
+                raise ValueError("branch must be left, center, right or stem")
             full_mask = gray_full <= threshold
             rows = _tape_rows(full_mask)
             reference = self.config.reference_x_fraction
-            fork = _fork(rows, full_mask, threshold, branch, reference,
-                         self.config.allow_distant_fork)
-            if fork is not None:
+            fork = None
+            if previous_path is None or previous_path.reason == "y_junction":
+                fork = _fork(rows, full_mask, threshold, branch, reference,
+                             self.config.allow_distant_fork)
+            same_fork = (fork is not None and previous_path is not None
+                         and fork.junction_y >= previous_path.junction_y - height * 0.24
+                         and (len(previous_path.arms) != 3 or len(fork.arms) == 3))
+            if fork is not None and (previous_path is None or same_fork):
                 return fork
+            if previous_path is not None:
+                tracked, uncertain = _track_arm(
+                    rows, width, height, threshold, reference, previous_path)
+                if tracked is not None:
+                    return tracked
+                if uncertain:
+                    return LineDetection(False, False, "branch_uncertain", None, None,
+                                         None, roi_top_y, threshold)
+                if (previous_path.reason != "y_junction" or len(previous_path.arms) == 3
+                        or fork is not None):
+                    return LineDetection(False, False, "selected_branch_lost", None, None,
+                                         None, roi_top_y, threshold)
             arm = _separate_arm(rows, width, height, threshold, branch, reference)
             if arm is not None:
                 return arm
@@ -239,15 +257,14 @@ def _sample(y, run):
 
 
 def _fork(rows, full_mask, threshold, branch, reference, allow_distant):
-    """Find two converging arms and their merge. The stem is optional."""
+    """Find two or three converging arms and their common merge."""
     height, width = full_mask.shape
-    pairs = [(y, runs[0], runs[1]) for y, runs in rows.items()
-             if len(runs) == 2 and runs[1][0] - runs[0][1] >= width * 0.01]
-    if len(pairs) < 5:
+    splits = [(y, runs) for y, runs in rows.items() if 2 <= len(runs) <= 3
+              and all(b[0] - a[1] >= width * 0.01 for a, b in zip(runs, runs[1:]))]
+    if not splits:
         return None
-    split = pairs[-1][0]
-    # An actual fork must join into the same stripe just below the gap.
-    gap_x = (pairs[-1][1][1] + pairs[-1][2][0]) / 2
+    split, last_runs = splits[-1]
+    gap_x = (last_runs[0][1] + last_runs[-1][0]) / 2
     merged = [_sample(y, runs[0]) for y, runs in rows.items()
               if y > split and len(runs) == 1 and runs[0][1] - runs[0][0] < width * 0.60]
     if (not merged or merged[0][0] - split > height * 0.06
@@ -257,28 +274,21 @@ def _fork(rows, full_mask, threshold, branch, reference, allow_distant):
     near_visible = merged[-1][0] >= height * 0.93
     # A coincident dark patch below two unrelated marks is not a merge.
     # Only look below the last gap so an upper crossbar cannot connect them.
-    _, labels = cv2.connectedComponents(full_mask[split:].astype(np.uint8))
-    join = labels[0, pairs[-1][1][1] - 1]
-    if (labels[0, pairs[-1][2][0]] != join
-            or labels[merged[-1][0] - split, round(merged[-1][1])] != join):
+    arms = _fork_arms(splits, full_mask, merged[-1], 3)
+    if not arms and len(last_runs) == 2:
+        arms = _fork_arms(splits, full_mask, merged[-1], 2)
+    if not arms:
         return None
-    arms = []
-    for idx in (1, 2):
-        # One arm can start outside the camera. Fit its visible interior,
-        # never the centre of a stripe truncated at the image boundary.
-        samples = [_sample(row[0], row[idx]) for row in pairs
-                   if row[idx][0] > 0 and row[idx][1] < width]
-        fit = _fit_tape(samples, width, height * 0.035)
-        if fit is None:
-            return None
-        arms.append(fit)
-    left, right = arms
+    left, right = arms[0], arms[-1]
     convergence = left.slope - right.slope
     if convergence <= 0.15:
         return None
     cross_y = (right.intercept - left.intercept) / convergence
     bottom = height if near_visible else merged[-1][0]
     if not split - 2 <= cross_y <= bottom + (left.width + right.width) / convergence:
+        return None
+    if len(arms) == 3 and abs(arms[1].x(cross_y) - left.x(cross_y)) > (
+            width * 0.025 + max(a.width for a in arms)):
         return None
 
     # Below the join, only a long, distinct common stripe can establish
@@ -294,7 +304,8 @@ def _fork(rows, full_mask, threshold, branch, reference, allow_distant):
         chosen = stem
         target_y = height * 0.5
     else:
-        chosen = left if branch == "left" else right
+        chosen = {"left": left, "right": right,
+                  "center": arms[1] if len(arms) == 3 else None}[branch]
         target_y = max(0.0, split - height * 0.4)
     path = (None, None, None, None)
     heading_offset = None
@@ -312,9 +323,93 @@ def _fork(rows, full_mask, threshold, branch, reference, allow_distant):
         0, threshold, branch_heading_offset=heading_offset,
         junction_y=split, path_line=path[0], path_target=path[1],
         path_heading_degrees=path[2], path_offset=path[3],
-        arms=(left.segment, right.segment), stem_line=stem.segment if stem else None,
+        arms=tuple(arm.segment for arm in arms), stem_line=stem.segment if stem else None,
         junction_offset=_line_offset(left.x(cross_y), width, reference),
     )
+
+
+def _fork_arms(splits, mask, stem_sample, count):
+    height, width = mask.shape
+    samples = [(y, runs) for y, runs in splits if len(runs) == count]
+    if len(samples) < 5:
+        return ()
+    row, runs = samples[-1]
+    _, labels = cv2.connectedComponents(mask[row:].astype(np.uint8))
+    stem_y, stem_x, _ = stem_sample
+    join = labels[stem_y - row, round(stem_x)]
+    if not join or any(labels[0, (a + b - 1) // 2] != join for a, b in runs):
+        return ()
+    fits = [
+        _fit_tape([_sample(y, runs[i]) for y, runs in samples
+                   if 0 < runs[i][0] and runs[i][1] < width], width, height * 0.035)
+        for i in range(count)
+    ]
+    return tuple(fits) if all(fits) else ()
+
+
+def _track_arm(rows, width, height, threshold, reference, previous):
+    """Rank visible stripes by continuity at two image rows and by heading."""
+    top_x, _, bottom_x, bottom_y = previous.path_line
+    slope = (bottom_x - top_x) / bottom_y
+    lower_rows = [(y, runs) for y, runs in reversed(rows.items()) if y >= height * 0.30]
+    if not lower_rows:
+        return None, False
+    candidates = []
+    multiple = any(len(runs) > 1 for _, runs in lower_rows)
+    near_y, roots = lower_rows[0]
+    for root in roots if near_y >= height * 0.90 else ():
+        points = [_sample(near_y, root)]
+        if points[0][2] > width * 0.32:
+            continue
+        for y, runs in lower_rows[1:]:
+            last_y, last_x, last_width = points[-1]
+            if last_y - y > height * 0.05:
+                break
+            next_points = [_sample(y, run) for run in runs]
+            overlapping = [p for p in next_points
+                           if p[2] <= width * 0.32 and
+                           abs(p[1] - last_x) <= (last_width + p[2]) / 2 + 2]
+            if overlapping:
+                anchor_y, anchor_x, _ = points[max(0, len(points) - 6)]
+                direction = slope if anchor_y == last_y else (last_x - anchor_x) / (last_y - anchor_y)
+                projected = last_x + direction * (y - last_y)
+                points.append(min(overlapping, key=lambda p: abs(p[1] - projected)))
+        fit = None
+        for length in (len(points), len(points) * 2 // 3):
+            fit = _fit_tape(list(reversed(points[:length])), width, height * 0.22)
+            if fit is not None:
+                break
+        if fit is None:
+            continue
+        near = fit.last - (fit.last - fit.first) * 0.15
+        far = fit.first + (fit.last - fit.first) * 0.25
+        near_error = abs(fit.x(near) - (top_x + slope * near)) / width
+        far_error = abs(fit.x(far) - (top_x + slope * far)) / width
+        angle_error = abs(degrees(atan(slope) - atan(fit.slope)))
+        score = 0.55 * near_error + 0.45 * far_error + 0.0015 * angle_error
+        normal_motion = near_error <= 0.25 and far_error <= 0.30 and score <= 0.26
+        if not multiple and angle_error <= 20:
+            normal_motion |= (near_error <= 0.28 and far_error <= 0.28
+                              and abs(fit.x(near) - reference * (width - 1)) < width * 0.12)
+        # A sharp yaw can swing the preview point far faster than the near
+        # tape. Allow that pivot when the near stripe still moves continuously.
+        turning = (not multiple and abs(slope) > 0.50 and near_error <= 0.34
+                   and angle_error <= 52
+                   and abs(fit.x(near) - reference * (width - 1)) <= width * 0.22)
+        if normal_motion or turning:
+            candidates.append((score, fit, length < len(points)))
+    candidates.sort(key=lambda candidate: candidate[0])
+    if not candidates:
+        # Fragments near the projected stripe can justify a longer search,
+        # but cannot reset the time since the last complete observation.
+        support = sum(any(abs(_sample(y, run)[1] - (top_x + slope * y)) < width * 0.08
+                          and run[1] - run[0] < width * 0.20 for run in runs)
+                      for y, runs in lower_rows if y >= height * 0.55)
+        return None, support >= max(5, height * 0.05)
+    if len(candidates) > 1 and candidates[1][0] - candidates[0][0] < 0.035:
+        return None, True
+    _, fit, shortened = candidates[0]
+    return _arm_detection(fit, width, height, threshold, reference, multiple or shortened), False
 
 
 def _separate_arm(rows, width, height, threshold, branch, reference):
@@ -325,7 +420,10 @@ def _separate_arm(rows, width, height, threshold, branch, reference):
         if y < height * 0.30:
             continue
         multiple |= len(runs) > 1
-        point = _sample(y, runs[0 if branch == "left" else -1])
+        if branch == "center" and len(runs) == 2:
+            continue
+        index = len(runs) // 2 if branch == "center" else (0 if branch == "left" else -1)
+        point = _sample(y, runs[index])
         if point[2] < width * 0.42:
             points.append(point)
     if not points or points[-1][0] < height * 0.90:
@@ -342,6 +440,10 @@ def _separate_arm(rows, width, height, threshold, branch, reference):
     fit = _fit_tape(points[start:], width, height * 0.30)
     if fit is None or fit.last < height * 0.90:
         return None
+    return _arm_detection(fit, width, height, threshold, reference, multiple)
+
+
+def _arm_detection(fit, width, height, threshold, reference, multiple):
     near_x = fit.x(fit.last - (fit.last - fit.first) / 8)
     path = _path_geometry(fit.first, fit.x(fit.first), fit.last, fit.x(fit.last),
                           height * 0.5, width, height, reference)

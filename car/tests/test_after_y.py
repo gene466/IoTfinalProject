@@ -5,13 +5,15 @@ from io import StringIO
 import unittest
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 
 import main
 from test_fork_entry import close_fork
 from test_reverse import Run, fork, tape
 
-from navigation.after_y import enter_left_branch, enter_right_branch, reverse_to_start
+from navigation.after_y import (enter_center_branch, enter_left_branch,
+                                enter_right_branch, reverse_to_start)
 from navigation.camera.line_detector import LineDetector
 from navigation.navigator import FollowResult, RouteStep
 from navigation.reverse import ReturnPath, ReverseDetector
@@ -28,6 +30,12 @@ def distant(x):
     return image
 
 
+def trident(y, x=122):
+    image = fork(y, x, x)
+    cv2.line(image, (x, 0), (x, y), (20, 20, 20), 25)
+    return image
+
+
 def simulate(car, action, duration=5, **options):
     home = action is reverse_to_start
     clock = "navigation.after_y" if home else "navigation.navigator"
@@ -38,6 +46,46 @@ def simulate(car, action, duration=5, **options):
 
 
 class AfterYTests(unittest.TestCase):
+    def test_trident_selects_three_arms_and_anchors_reverse(self):
+        image = trident(210, 148)
+        detector = LineDetector()
+        fits = [detector.detect(image, branch) for branch in ("left", "center", "right")]
+        for fit in fits:
+            self.assertEqual(fit.reason, "y_junction")
+            self.assertEqual(len(fit.arms), 3)
+        self.assertLess(fits[0].path_heading_degrees, -20)
+        self.assertAlmostEqual(fits[1].path_heading_degrees, 0, delta=2)
+        self.assertGreater(fits[2].path_heading_degrees, 20)
+        result = Run([tape(), image]).run()
+        self.assertEqual(result.reason, "returned_to_y")
+        np.testing.assert_array_equal(result.junction_image, image)
+
+    def test_selected_center_survives_an_obscured_frame_and_another_fork(self):
+        target = tape(center=139, end=139)
+        distractor = tape(center=52, end=52)
+        multiple = np.minimum(target, distractor)
+        occluded = multiple.copy()
+        occluded[175:, 120:160] = 225
+        another_fork = fork(120, 52, 52)
+        car = Run([trident(220), target, multiple] + [occluded] * 5
+                  + [np.minimum(target, another_fork)] + [target] * 3 + [tape(180, 139, 139)])
+        self.assertEqual(simulate(car, enter_center_branch).reason, "short_line")
+        for i in (1, 2, 8, 9, 10, 11):
+            self.assertAlmostEqual(car.samples[i]["detection"].center_x, 139, delta=3)
+        for frame in car.samples[3:8]:
+            self.assertEqual(frame["fork_phase"], "seek_arm")
+            self.assertGreater(frame["commanded_throttle"], 0)
+        self.assertTrue(car.stopped)
+
+    def test_resume_uses_reverse_geometry_when_the_first_live_frame_is_blank(self):
+        stop_image = trident(230)
+        blank = np.full_like(stop_image, 225)
+        car = Run([blank] + [tape()] * 4 + [tape(180)])
+        self.assertEqual(simulate(car, enter_center_branch, junction_image=stop_image).reason,
+                         "short_line")
+        self.assertEqual(car.samples[0]["fork_phase"], "seek_arm")
+        self.assertTrue(car.stopped)
+
     def test_distant_fork_stops_reverse_without_changing_normal_approach(self):
         for x in (52, 215):
             image = distant(x)
@@ -209,12 +257,15 @@ class AfterYTests(unittest.TestCase):
     def test_full_command_from_stem_to_left_and_back_then_each_action(self):
         for action, ending, reason in (
                 ("left", [fork(160), fork(220)] + [tape()] * 4 + [tape(180)], "short_line"),
+                ("center", [trident(160), trident(220)] + [tape()] * 4 + [tape(180)], "short_line"),
                 ("right", [fork(160), fork(220)] + [tape()] * 4 + [tape(180)], "short_line"),
                 ("home", [fork(160), fork(80)] + [tape()] * 9, "start_estimated")):
-            images = ([tape()] * 4 + [fork(), fork(220)] + [tape()] * 4
-                      + [tape(180), tape(), fork(210)] + ending)
+            junction = trident if action == "center" else fork
+            images = ([tape()] * 4 + [junction(135), junction(220)] + [tape()] * 4
+                      + [tape(180), tape(), junction(210)] + ending)
             car = Run(images)
-            args = ["main.py", "follow-line", "--branch", "left", "--return-to-y",
+            outbound = "center" if action == "center" else "left"
+            args = ["main.py", "follow-line", "--branch", outbound, "--return-to-y",
                     "--duration", "5", "--after-y", action, "--drive"]
             def now_ns():
                 return car.frame * 100_000_000
@@ -235,4 +286,7 @@ class AfterYTests(unittest.TestCase):
                     self.assertLess(throttle, 0)
                 else:
                     self.assertGreater(throttle, 0)
-                    self.assertGreater(steering * (-1 if action == "left" else 1), 0)
+                    if action == "center":
+                        self.assertAlmostEqual(steering, 0, delta=1)
+                    else:
+                        self.assertGreater(steering * (-1 if action == "left" else 1), 0)
