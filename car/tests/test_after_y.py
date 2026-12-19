@@ -86,6 +86,30 @@ class AfterYTests(unittest.TestCase):
         self.assertEqual(car.samples[0]["fork_phase"], "seek_arm")
         self.assertTrue(car.stopped)
 
+    def test_center_entry_uses_the_slanted_middle_arm_instead_of_the_offset_stem(self):
+        junction = np.full_like(tape(), 225)
+        for point in ((10, 30), (105, 0), (216, 0), (263, 239)):
+            cv2.line(junction, (245, 165), point, (20, 20, 20), 25)
+        middle = np.minimum(tape(center=250, end=55), tape(center=23, end=23))
+        blank = np.full_like(tape(), 225)
+        # Shape from the last panel view, where one arm clips the left edge.
+        shifted = blank.copy()
+        outline = [(16, 0), (68, 0), (165, 131), (200, 0), (247, 0), (232, 132),
+                   (230, 221), (298, 325), (202, 325), (141, 218), (132, 223), (0, 164),
+                   (0, 117), (107, 160)]
+        polygon = np.rint(np.asarray(outline) * (319 / 434, 239 / 325)).astype(np.int32)
+        cv2.fillPoly(shifted, [polygon], (25, 25, 25))
+        car = Run([junction] * 3 + [middle, blank, shifted, tape(center=170, end=60),
+                                    tape(center=145, end=90), tape(center=123, end=105)]
+                  + [tape()] * 4 + [tape(180)])
+        result = simulate(car, enter_center_branch, throttle=0.15, junction_image=junction)
+        self.assertEqual(result.reason, "short_line")
+        self.assertEqual([s["fork_phase"] for s in car.samples[:6]],
+                         ["turn", "turn", "turn", "turn", "seek_arm", "track_arm"])
+        self.assertTrue(all(0 < throttle <= 0.10 and steering < 0
+                            for throttle, steering in car.commands[:6]))
+        self.assertTrue(car.stopped)
+
     def test_distant_fork_stops_reverse_without_changing_normal_approach(self):
         for x in (52, 215):
             image = distant(x)

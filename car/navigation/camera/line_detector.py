@@ -65,6 +65,7 @@ class LineDetection:
     arms: tuple[tuple[float, int, float, int], ...] = ()
     stem_line: tuple[float, int, float, int] | None = None
     junction_offset: float | None = None
+    merge_y: float | None = None
 
 
 class LineDetector:
@@ -375,6 +376,7 @@ def _fork_detection(arms, merged, split, cross_y, width, height, threshold, bran
         path_heading_degrees=path[2], path_offset=path[3],
         arms=tuple(arm.segment for arm in arms), stem_line=stem.segment if stem else None,
         junction_offset=_line_offset(left.x(cross_y), width, reference),
+        merge_y=min(height, cross_y),
     )
 
 
