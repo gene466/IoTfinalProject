@@ -258,11 +258,19 @@ def _sample(y, run):
 
 def _fork(rows, full_mask, threshold, branch, reference, allow_distant):
     """Find two or three converging arms and their common merge."""
-    height, width = full_mask.shape
+    width = full_mask.shape[1]
     splits = [(y, runs) for y, runs in rows.items() if 2 <= len(runs) <= 3
               and all(b[0] - a[1] >= width * 0.01 for a, b in zip(runs, runs[1:]))]
     if not splits:
         return None
+    fork = _regular_fork(rows, splits, full_mask, threshold, branch, reference, allow_distant)
+    if fork is not None and len(fork.arms) == 3:
+        return fork
+    return _close_trident(rows, splits, full_mask, threshold, branch, reference) or fork
+
+
+def _regular_fork(rows, splits, full_mask, threshold, branch, reference, allow_distant):
+    height, width = full_mask.shape
     split, last_runs = splits[-1]
     gap_x = (last_runs[0][1] + last_runs[-1][0]) / 2
     merged = [_sample(y, runs[0]) for y, runs in rows.items()
@@ -290,6 +298,48 @@ def _fork(rows, full_mask, threshold, branch, reference, allow_distant):
     if len(arms) == 3 and abs(arms[1].x(cross_y) - left.x(cross_y)) > (
             width * 0.025 + max(a.width for a in arms)):
         return None
+    return _fork_detection(arms, merged, split, cross_y, width, height, threshold, branch, reference)
+
+
+def _close_trident(rows, splits, mask, threshold, branch, reference):
+    """Recognize a broad, clipped merge that reaches the bottom of the image."""
+    height, width = mask.shape
+    triples = [(y, runs) for y, runs in splits if len(runs) == 3]
+    if len(triples) < 5:
+        return None
+    split = triples[-1][0]
+    # Near the camera the three gaps can close at different heights. Keep
+    # the broad joined stripe and check that it actually connects the arms.
+    merged = [_sample(y, runs[0]) for y, runs in rows.items()
+              if y > split and len(runs) == 1]
+    if not merged or merged[-1][0] < height * 0.93 or merged[0][0] - split > height * 0.38:
+        return None
+    arms = _fork_arms(triples, mask, merged[-1], 3, allow_clipped=True)
+    if not arms:
+        return None
+    left, middle, right = arms
+    if left.slope - middle.slope <= 0.10 or middle.slope - right.slope <= 0.10:
+        return None
+    spread = left.slope - right.slope
+    cross_y = (right.intercept - left.intercept) / spread
+    if not split - 2 <= cross_y <= height + (left.width + right.width) / spread:
+        return None
+    if abs(middle.x(cross_y) - left.x(cross_y)) > width * 0.025 + max(a.width for a in arms):
+        return None
+    near_y, near_x, near_width = merged[-1]
+    # The projected arms must reach the same near stripe. Connectivity alone
+    # could mistake a wide transverse mark for a junction.
+    if any(abs(arm.x(near_y) - near_x) > (near_width + arm.width) / 2 for arm in arms):
+        return None
+    junction_y = merged[0][0]
+    return _fork_detection(arms, merged, junction_y, cross_y, width, height, threshold,
+                           branch, reference)
+
+
+def _fork_detection(arms, merged, split, cross_y, width, height, threshold, branch, reference):
+    left, right = arms[0], arms[-1]
+    near_visible = merged[-1][0] >= height * 0.93
+    bottom = height if near_visible else merged[-1][0]
 
     # Below the join, only a long, distinct common stripe can establish
     # vehicle alignment. A broad V at the bottom is valid for choosing an arm.
@@ -328,7 +378,7 @@ def _fork(rows, full_mask, threshold, branch, reference, allow_distant):
     )
 
 
-def _fork_arms(splits, mask, stem_sample, count):
+def _fork_arms(splits, mask, stem_sample, count, allow_clipped=False):
     height, width = mask.shape
     samples = [(y, runs) for y, runs in splits if len(runs) == count]
     if len(samples) < 5:
@@ -339,12 +389,27 @@ def _fork_arms(splits, mask, stem_sample, count):
     join = labels[stem_y - row, round(stem_x)]
     if not join or any(labels[0, (a + b - 1) // 2] != join for a, b in runs):
         return ()
-    fits = [
-        _fit_tape([_sample(y, runs[i]) for y, runs in samples
-                   if 0 < runs[i][0] and runs[i][1] < width], width, height * 0.035)
-        for i in range(count)
-    ]
+    fits = [_fit_fork_arm([(y, runs[i]) for y, runs in samples], width, height * 0.035,
+                          allow_clipped) for i in range(count)]
     return tuple(fits) if all(fits) else ()
+
+
+def _fit_fork_arm(rows, width, min_span, allow_clipped):
+    interior = [_sample(y, run) for y, run in rows if 0 < run[0] and run[1] < width]
+    fit = _fit_tape(interior, width, min_span)
+    if fit is not None or not allow_clipped:
+        return fit
+    clipped_left = any(a == 0 for _, (a, _) in rows)
+    clipped_right = any(b == width for _, (_, b) in rows)
+    if clipped_left == clipped_right:
+        return None
+    # Fit the visible inside edge when the other edge is outside the frame.
+    # The widest observed row provides a lower bound on the prong width.
+    prong_width = (float(np.median([w for _, _, w in interior])) if interior
+                   else max(b - a for _, (a, b) in rows))
+    points = [(y, b - 0.5 - prong_width / 2 if clipped_left else a - 0.5 + prong_width / 2,
+               prong_width) for y, (a, b) in rows]
+    return _fit_tape(points, width, min_span)
 
 
 def _track_arm(rows, width, height, threshold, reference, previous):

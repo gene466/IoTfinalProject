@@ -138,6 +138,42 @@ class EdgeRecoveryTests(unittest.TestCase):
 
 
 class ReverseTests(unittest.TestCase):
+    def test_stops_at_wide_clipped_tridents_from_both_runs(self):
+        # Outlines traced from the two panel masks, including the prong
+        # entering from the left and the broad junction near the bottom.
+        outlines = (
+            [(26, 0), (85, 0), (268, 239), (259, 0), (302, 0), (350, 258),
+             (384, 325), (280, 325), (264, 306), (254, 311), (0, 211), (0, 164), (203, 244)],
+            [(59, 0), (106, 0), (267, 226), (299, 0), (349, 0), (349, 170),
+             (361, 325), (186, 325), (0, 220), (0, 165), (195, 265), (201, 257)],
+        )
+        detector = ReverseDetector()
+        transform = cv2.getRotationMatrix2D((160, 120), 5, 1)
+        for outline in outlines:
+            image = np.full_like(tape(), 225)
+            polygon = np.rint(np.asarray(outline) * (319 / 434, 239 / 325)).astype(np.int32)
+            cv2.fillPoly(image, [polygon], (25, 25, 25))
+            rotated = cv2.warpAffine(image, transform, (320, 240), borderMode=cv2.BORDER_REPLICATE)
+            thick = cv2.erode(image, np.ones((5, 5), np.uint8))
+            for frame in (image, rotated, cv2.GaussianBlur(thick, (9, 9), 0), cv2.flip(image, 1)):
+                fits = [detector.detect(frame, branch) for branch in ("left", "center", "right")]
+                for fit in fits:
+                    self.assertEqual(fit.reason, "y_junction")
+                    self.assertEqual(len(fit.arms), 3)
+                self.assertLess(fits[0].path_heading_degrees, fits[1].path_heading_degrees)
+                self.assertLess(fits[1].path_heading_degrees, fits[2].path_heading_degrees)
+                car = Run([tape(), tape(), frame])
+                self.assertEqual(car.run().reason, "returned_to_y")
+                self.assertEqual(len(car.commands), 2)
+                self.assertTrue(car.stopped)
+
+    def test_parallel_tracks_joined_by_a_transverse_bar_are_not_a_trident(self):
+        image = np.full_like(tape(), 225)
+        for x in (25, 120, 215):
+            cv2.line(image, (x, 0), (x, 239), (20, 20, 20), 25)
+        cv2.rectangle(image, (12, 180), (228, 239), (20, 20, 20), -1)
+        self.assertNotEqual(ReverseDetector().detect(image, "right").reason, "y_junction")
+
     def test_round_trip_keeps_visible_endpoint_and_retraces_recorded_commands(self):
         for branch in ("left", "right"):
             blank = np.full_like(tape(), 225)
