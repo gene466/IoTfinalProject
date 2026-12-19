@@ -23,6 +23,18 @@ COMMITTED_TURN_SECONDS = 1.50
 COMMITTED_BLIND_SECONDS = 0.30
 
 
+def approach_offset(fork):
+    """Aim between the near stem and the merge, independent of the chosen arm."""
+    if fork.stem_line is None:
+        return fork.junction_offset
+    return 0.65 * fork.offset + 0.35 * fork.junction_offset
+
+
+def recovery_steering(offset):
+    # Reach full lock at half a normalised offset (~80 px at 320 px).
+    return STEERING_LIMIT_DEGREES * max(-1.0, min(1.0, 2.0 * offset))
+
+
 class ForkPhase(Enum):
     APPROACH = "approach"
     REJOIN = "rejoin"
@@ -133,16 +145,27 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
             now = monotonic()
             fork_visible = detection.found and detection.reason == "y_junction"
             side = -1 if branch == "left" else 1
+            if commit_started is not None and fork_visible:
+                # Resume visual guidance instead of continuing a fixed turn.
+                commit_started = None
+                commit_matches = 0
+                commit_x = None
+                phase = ForkPhase.REJOIN
+                controller.reset_error()
             if phase is ForkPhase.REJOIN:
                 if fork_visible:
                     last_fork = detection
                     last_fork_at = now
                     fork_frames += 1
                     close = detection.junction_y >= 0.75 * frame.image.shape[0]
-                    if detection.near_visible and (close or abs(detection.junction_offset) <= REJOIN_OFFSET):
+                    centred = (abs(detection.junction_offset) <= REJOIN_OFFSET
+                               and abs(approach_offset(detection)) <= REJOIN_OFFSET)
+                    if detection.near_visible and (close or centred):
                         phase = ForkPhase.TURN
                         controller.reset_error()
                 elif last_fork is None or now - last_fork_at > REJOIN_LOSS_SECONDS:
+                    return FollowResult("junction_lost", frames, now - started)
+                elif detection.reason == "ambiguous" or (fork_frames < 2 and detection.found):
                     return FollowResult("junction_lost", frames, now - started)
                 elif (fork_frames >= 2 and last_fork.path_heading_degrees is not None
                       and side * last_fork.path_heading_degrees >= 25
@@ -220,14 +243,25 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 else:
                     commit_matches = 0
                     commit_x = None
-                if fork_visible or candidate:
+                # An offset arm still gives us steering information before
+                # the three centred frames required to finish the retry.
+                arm = (detection.found and detection.near_visible
+                       and detection.reason in ("line", "selected_branch")
+                       and heading is not None and side * heading >= -10
+                       and detection.path_offset is not None
+                       and side * detection.path_offset > 0)
+                if arm or candidate:
                     commit_last_visible = now
                 if now - commit_last_visible > COMMITTED_BLIND_SECONDS:
                     return FollowResult("committed_turn_line_lost", frames, now - started)
                 virtual_line_offset = float(side)
                 steering = side * min(30.0, STEERING_LIMIT_DEGREES)
                 commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
-                if candidate:
+                if arm and not candidate:
+                    virtual_line_offset = detection.path_offset
+                    steering = recovery_steering(virtual_line_offset)
+                    commanded_throttle = throttle
+                elif candidate:
                     virtual_line_offset = detection.offset
                     steering = controller.update(virtual_line_offset, dt=dt, unwind=True, tracking=True)
                 if commit_matches >= 3:
@@ -237,9 +271,9 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     controller.reset_error()
                     report(f"frame {frame.frame_id}: committed turn reacquired line")
             elif phase is ForkPhase.REJOIN:
-                virtual_line_offset = last_fork.junction_offset
-                steering = controller.update(virtual_line_offset, dt=dt)
-                commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
+                virtual_line_offset = approach_offset(last_fork)
+                steering = recovery_steering(virtual_line_offset)
+                commanded_throttle = throttle if fork_visible else min(throttle, BRANCH_THROTTLE_LIMIT)
             elif corner_direction != 0:
                 steering = corner_direction * CORNER_STEERING_DEGREES
                 commanded_throttle = throttle
@@ -329,7 +363,13 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     last_branch_x = getattr(detection, "center_x", None)
                 commanded_throttle = throttle
                 # A zero crossing during oscillation is not a stable straight.
-                if phase.low_gain or edge.strength > 0:
+                if (from_y and phase is not ForkPhase.ALIGNED and not fork_visible
+                        and abs(detection.offset) > 0.35
+                        and detection.offset * virtual_line_offset > 0):
+                    # A straight arm can still be far beside the vehicle.
+                    # Do not let the ordinary exit gain cap prevent capture.
+                    steering = recovery_steering(virtual_line_offset)
+                elif phase.low_gain or edge.strength > 0:
                     commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
                 elif phase is not ForkPhase.APPROACH:
                     turn_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)

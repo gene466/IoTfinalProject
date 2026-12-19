@@ -65,7 +65,7 @@ async function show(index) {
                   track:'倒車循跡', arrived:'已看到 Y 字路口',
                   seek_stem:'尋找主幹', align_stem:'沿主幹回正', back_to_start:'倒回起點',
                   edge_replay:'邊緣修正', stop:'停止'}
-  const fork = {approach:'接近路口', rejoin:'靠近交會點', turn:'選路轉彎', settle:'出彎回正', aligned:'單線循跡'}
+  const fork = {approach:'接近路口', rejoin:'靠近交會點', committed_turn:'重試接回支線', turn:'選路轉彎', settle:'出彎回正', aligned:'單線循跡'}
   const recovery = {partial:'側邊追蹤', fragment:'全圖尋線', hold:'短暫出框'}
   el('phase').textContent = info.reverse ? '回程 · ' + phases[info.reverse_phase] :
     recovery[info.edge_recovery] || (info.edge_strength > 0 ? '邊緣修正' : (info.branch && fork[info.fork_phase]) || '去程')

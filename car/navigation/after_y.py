@@ -6,7 +6,8 @@ from time import monotonic, monotonic_ns
 from navigation.actuators.drive import STEERING_LIMIT_DEGREES
 from navigation.camera.line_detector import DetectorConfig, LineDetector
 from navigation.controller import SteeringController
-from navigation.navigator import FollowResult, MAX_FRAME_AGE_SECONDS, _write_debug_frames, follow_line
+from navigation.navigator import (FollowResult, MAX_FRAME_AGE_SECONDS, _write_debug_frames,
+                                  follow_line, recovery_steering)
 from navigation.reverse import ReturnPath, reverse_feedback
 
 
@@ -74,8 +75,8 @@ def reverse_to_start(camera, path: ReturnPath, duration, *, drive=None, panel=No
                 else:
                     phase = "seek_stem"
                     offset = d.junction_offset
-                    steering = -15.0 * offset
-                    throttle = -min(0.12, path.stem_throttle)
+                    steering = -recovery_steering(offset)
+                    throttle = -path.stem_throttle
             elif (not d.found or not d.near_visible or d.reason not in ("y_junction", "line")
                   or d.path_heading_degrees is None or (not fork and last_x is None)
                   or (last_x is not None and abs(d.center_x - last_x) > frame.image.shape[1] * 0.25)):
@@ -91,6 +92,9 @@ def reverse_to_start(camera, path: ReturnPath, duration, *, drive=None, panel=No
                     last_x = d.center_x
                     phase = "align_stem" if fork else "back_to_start"
                     steering = reverse_feedback(offset, d.path_heading_degrees)
+                    if fork and abs(offset) > 0.22:
+                        # Increase lateral correction while preserving yaw damping.
+                        steering += 40.0 * (offset - (0.22 if offset > 0 else -0.22))
                     throttle = -path.stem_throttle
 
             if stop:

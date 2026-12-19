@@ -28,13 +28,13 @@ def distant(x):
     return image
 
 
-def simulate(car, action, duration=5):
+def simulate(car, action, duration=5, **options):
     home = action is reverse_to_start
     clock = "navigation.after_y" if home else "navigation.navigator"
     args = (car, approach(), duration) if home else (car, duration)
     with patch(clock + ".monotonic", lambda: car.frame / 10), \
             patch(clock + ".monotonic_ns", lambda: car.frame * 100_000_000):
-        return action(*args, drive=car, panel=car, report=lambda _: None)
+        return action(*args, drive=car, panel=car, report=lambda _: None, **options)
 
 
 class AfterYTests(unittest.TestCase):
@@ -67,11 +67,31 @@ class AfterYTests(unittest.TestCase):
     def test_close_shifted_v_uses_the_selected_arm_before_the_join_leaves_view(self):
         for action, side in ((enter_left_branch, -1), (enter_right_branch, 1)):
             image = close_fork()[:, ::-1].copy()
-            car = Run([image, np.full_like(image, 225)])
-            simulate(car, action)
+            car = Run([image] + [np.full_like(image, 225)] * 5)
+            self.assertEqual(simulate(car, action).reason, "committed_turn_line_lost")
+            self.assertLessEqual(len(car.commands), 4)
             self.assertEqual(car.samples[0]["fork_phase"], "turn")
             self.assertGreater(car.commands[0][1] * side, 0)
             self.assertTrue(car.stopped)
+
+    def test_retry_tracks_displaced_arm_until_centred(self):
+        for action, side in ((enter_left_branch, -1), (enter_right_branch, 1)):
+            x = 122 + side * 85
+            car = Run([fork(220), np.full_like(tape(), 225)] +
+                      [tape(center=x, end=x)] * 5 + [tape()] * 3 + [tape(180)])
+            self.assertEqual(simulate(car, action, throttle=0.15).reason, "short_line")
+            self.assertEqual(car.commands[1], (0.10, side * 30))
+            self.assertEqual(car.commands[2:7], [(0.15, side * 30)] * 5)
+            self.assertTrue(car.stopped)
+
+    def test_near_stem_guides_rejoin_even_with_centred_merge(self):
+        for side in (-1, 1):
+            x = 122 + side * 90
+            car = Run([fork(100, x, 122), tape()])
+            self.assertEqual(simulate(car, enter_left_branch, throttle=0.15).reason, "junction_lost")
+            self.assertEqual(car.samples[0]["fork_phase"], "rejoin")
+            self.assertEqual(car.commands[0][0], 0.15)
+            self.assertGreater(side * car.commands[0][1], 18)
 
     def test_start_requires_a_fresh_y_and_rejoin_cannot_follow_a_random_line(self):
         for action in (enter_left_branch, enter_right_branch, reverse_to_start):
@@ -95,11 +115,20 @@ class AfterYTests(unittest.TestCase):
             self.assertTrue(car.stopped)
             self.assertTrue(all(t < 0 and abs(s) <= 30 for t, s in car.commands))
             self.assertLess(car.commands[0][1] * (x - 122), 0)
+            self.assertGreater(abs(car.commands[0][1]), 25)
             self.assertIsNone(car.samples[1]["detection"].path_heading_degrees)
             self.assertAlmostEqual(car.commands[2][1], 0, delta=0.1)
             self.assertEqual(car.samples[2]["reverse_phase"], "align_stem")
             self.assertAlmostEqual(car.samples[-1]["stem_elapsed"], 0.4)
             self.assertIsNone(car.samples[-1]["commanded_throttle"])
+
+    def test_home_corrects_lateral_error_on_a_visible_parallel_stem(self):
+        for side in (-1, 1):
+            x = 122 + side * 80
+            car = Run([fork(110, x, x), np.full_like(tape(), 225)])
+            self.assertEqual(simulate(car, reverse_to_start).reason, "stem_lost")
+            self.assertGreater(side * car.commands[0][1], 18)
+            self.assertTrue(car.stopped)
 
     def test_home_stops_on_missing_or_discontinuous_stem_and_timeout(self):
         blank = np.full_like(tape(), 225)
