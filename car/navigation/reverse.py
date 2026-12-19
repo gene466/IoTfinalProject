@@ -49,7 +49,7 @@ class ReturnPath:
     def __init__(self, steps, throttle, time_scale=1.0, extra_seconds=0.45):
         if not 0 <= extra_seconds <= 1:
             raise ValueError("Invalid extra reverse time")
-        if not 0.09 <= throttle <= 0.18 or not 0.5 <= time_scale <= 2:
+        if not 0.09 <= throttle <= 0.2 or not 0.5 <= time_scale <= 2:
             raise ValueError("Invalid reverse throttle or time scale")
         if not 3 <= len(steps) <= 600:
             raise ValueError("Need a forward recording with a Y and an exit")
