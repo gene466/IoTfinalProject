@@ -336,6 +336,14 @@ def _close_trident(rows, splits, mask, threshold, branch, reference, *, rejoin=F
         if not rejoin or not any(r[0][0] == 0 or r[-1][1] == width for _, r in triples):
             return None
         stem = _fit_stem(merged, cross_y, width, height)
+        if (stem is None and branch == "center" and height * 0.60 <= cross_y < height
+                and abs(middle.x(cross_y) - left.x(cross_y)) <= width * 0.06):
+            # As the merge approaches, less than 25% of the stem remains.
+            # Require a tight three-way intersection inside the joined tape.
+            y, x, span = min(merged, key=lambda row: abs(row[0] - cross_y))
+            if (abs(y - cross_y) <= height * 0.03
+                    and all(abs(arm.x(y) - x) <= span / 2 for arm in arms)):
+                stem = _fit_stem(merged, cross_y, width, height, min_fraction=0.12)
         if (stem is None or stem.first - cross_y > height * 0.15
                 or any(abs(arm.x(cross_y) - stem.x(cross_y)) > (arm.width + stem.width) / 2
                        for arm in arms)):
@@ -345,9 +353,9 @@ def _close_trident(rows, splits, mask, threshold, branch, reference, *, rejoin=F
                            branch, reference)
 
 
-def _fit_stem(merged, cross_y, width, height):
+def _fit_stem(merged, cross_y, width, height, *, min_fraction=0.25):
     stem_rows = [row for row in merged if row[0] >= cross_y and row[2] < width * 0.32]
-    stem = _fit_tape(stem_rows, width, height * 0.25)
+    stem = _fit_tape(stem_rows, width, height * min_fraction)
     if stem is not None and stem.last < height * 0.94:
         stem = None
     return stem

@@ -200,7 +200,11 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
                 if previous_path is None and phase is not ForkPhase.REJOIN:
                     previous_path = last_fork
             if previous_path is not None and previous_path.path_line is not None:
-                detection = detector.detect(frame.image, branch=branch, previous_path=previous_path)
+                if center_entry and phase is ForkPhase.TURN and previous_path is last_fork:
+                    detection = detector.detect(frame.image, branch=branch,
+                                                previous_path=previous_path, rejoin=True)
+                else:
+                    detection = detector.detect(frame.image, branch=branch, previous_path=previous_path)
             elif phase is ForkPhase.REJOIN:
                 detection = detector.detect(frame.image, branch=branch, rejoin=True)
             elif branch is not None:
@@ -215,9 +219,10 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
                         previous_path, detection = last_fork, matched
                 elif (previous_path is last_track and last_track is not None
                       and not phase.low_gain and not recovering_track and not detection.found):
-                    junction = detector.detect(frame.image, branch=branch, previous_path=last_fork)
-                    if junction.reason == "y_junction":
+                    junction = detector.detect(frame.image, branch=branch, previous_path=last_fork, rejoin=True)
+                    if junction.reason == "y_junction" and junction.path_offset is not None:
                         detection = junction
+                        last_track = last_track_at = None
             if (phase is ForkPhase.REJOIN and previous_path is None and rejoin_line is not None
                     and detection.reason in ("selected_branch", "ambiguous")):
                 detection = detector.detect(frame.image, branch=branch, previous_path=rejoin_line)
@@ -338,7 +343,9 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
                     and not fork_visible and not (detection.found and detection.near_visible)
                     and last_fork is not None and last_fork.path_heading_degrees is not None):
                 commit_started = now
-                commit_last_visible = last_fork_at
+                # A recently tracked arm is fresher than the original fork.
+                commit_last_visible = (last_track_at if center_entry and last_track_at is not None
+                                       else last_fork_at)
                 recovering_track = abs(last_fork.path_heading_degrees) < 25
                 controller.reset_error()
                 report(f"frame {frame.frame_id}: committed {branch} turn")
