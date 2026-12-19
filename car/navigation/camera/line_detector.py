@@ -75,7 +75,7 @@ class LineDetector:
         self.config = config or DetectorConfig()
 
     def detect(self, image_rgb: np.ndarray, branch: str | None = None,
-               *, previous_path=None) -> LineDetection:
+               *, previous_path=None, rejoin=False) -> LineDetection:
         if (
             image_rgb.ndim != 3
             or image_rgb.shape[2] != 3
@@ -104,7 +104,7 @@ class LineDetector:
             fork = None
             if previous_path is None or previous_path.reason == "y_junction":
                 fork = _fork(rows, full_mask, threshold, branch, reference,
-                             self.config.allow_distant_fork)
+                             self.config.allow_distant_fork, rejoin=rejoin)
             same_fork = (fork is not None and previous_path is not None
                          and fork.junction_y >= previous_path.junction_y - height * 0.24
                          and (len(previous_path.arms) != 3 or len(fork.arms) == 3))
@@ -257,7 +257,7 @@ def _sample(y, run):
     return y, (a + b - 1) / 2, b - a
 
 
-def _fork(rows, full_mask, threshold, branch, reference, allow_distant):
+def _fork(rows, full_mask, threshold, branch, reference, allow_distant, *, rejoin=False):
     """Find two or three converging arms and their common merge."""
     width = full_mask.shape[1]
     splits = [(y, runs) for y, runs in rows.items() if 2 <= len(runs) <= 3
@@ -267,7 +267,7 @@ def _fork(rows, full_mask, threshold, branch, reference, allow_distant):
     fork = _regular_fork(rows, splits, full_mask, threshold, branch, reference, allow_distant)
     if fork is not None and len(fork.arms) == 3:
         return fork
-    return _close_trident(rows, splits, full_mask, threshold, branch, reference) or fork
+    return _close_trident(rows, splits, full_mask, threshold, branch, reference, rejoin=rejoin) or fork
 
 
 def _regular_fork(rows, splits, full_mask, threshold, branch, reference, allow_distant):
@@ -302,7 +302,7 @@ def _regular_fork(rows, splits, full_mask, threshold, branch, reference, allow_d
     return _fork_detection(arms, merged, split, cross_y, width, height, threshold, branch, reference)
 
 
-def _close_trident(rows, splits, mask, threshold, branch, reference):
+def _close_trident(rows, splits, mask, threshold, branch, reference, *, rejoin=False):
     """Recognize a broad, clipped merge that reaches the bottom of the image."""
     height, width = mask.shape
     triples = [(y, runs) for y, runs in splits if len(runs) == 3]
@@ -331,10 +331,26 @@ def _close_trident(rows, splits, mask, threshold, branch, reference):
     # The projected arms must reach the same near stripe. Connectivity alone
     # could mistake a wide transverse mark for a junction.
     if any(abs(arm.x(near_y) - near_x) > (near_width + arm.width) / 2 for arm in arms):
-        return None
+        # A clipped trident can meet well above the bottom. Require a
+        # measured stem and check all three arms at the actual intersection.
+        if not rejoin or not any(r[0][0] == 0 or r[-1][1] == width for _, r in triples):
+            return None
+        stem = _fit_stem(merged, cross_y, width, height)
+        if (stem is None or stem.first - cross_y > height * 0.15
+                or any(abs(arm.x(cross_y) - stem.x(cross_y)) > (arm.width + stem.width) / 2
+                       for arm in arms)):
+            return None
     junction_y = merged[0][0]
     return _fork_detection(arms, merged, junction_y, cross_y, width, height, threshold,
                            branch, reference)
+
+
+def _fit_stem(merged, cross_y, width, height):
+    stem_rows = [row for row in merged if row[0] >= cross_y and row[2] < width * 0.32]
+    stem = _fit_tape(stem_rows, width, height * 0.25)
+    if stem is not None and stem.last < height * 0.94:
+        stem = None
+    return stem
 
 
 def _fork_detection(arms, merged, split, cross_y, width, height, threshold, branch, reference):
@@ -344,10 +360,7 @@ def _fork_detection(arms, merged, split, cross_y, width, height, threshold, bran
 
     # Below the join, only a long, distinct common stripe can establish
     # vehicle alignment. A broad V at the bottom is valid for choosing an arm.
-    stem_rows = [row for row in merged if row[0] >= cross_y and row[2] < width * 0.32]
-    stem = _fit_tape(stem_rows, width, height * 0.25)
-    if stem is not None and stem.last < height * 0.94:
-        stem = None
+    stem = _fit_stem(merged, cross_y, width, height)
     near_x = float(np.median([row[1] for row in merged[-5:]]))
     near_width = stem.width if stem else merged[-1][2]
     if branch == "stem":

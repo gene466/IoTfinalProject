@@ -1,7 +1,7 @@
 """Run one short line-following attempt from current camera frames."""
 
 from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from enum import Enum
 import json
 from math import atan2, copysign, degrees
@@ -30,6 +30,19 @@ def approach_offset(fork):
     if fork.stem_line is None:
         return fork.junction_offset
     return 0.65 * fork.offset + 0.35 * fork.junction_offset
+
+
+def _stem_reference(fork, height):
+    """Give the stripe tracker the incoming stem, never an outgoing arm."""
+    if not fork.near_visible or fork.stem_line is None:
+        return None
+    x1, y1, x2, y2 = fork.stem_line
+    if y2 <= y1:
+        return None
+    slope = (x2 - x1) / (y2 - y1)
+    top = x1 - slope * y1
+    bottom = top + slope * (height - 1)
+    return replace(fork, reason="line", path_line=(top, 0, bottom, height - 1))
 
 
 def recovery_steering(offset):
@@ -151,10 +164,11 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
 
     try:
         if from_y and junction_image is not None:
-            seed = detector.detect(junction_image, branch=branch)
+            seed = detector.detect(junction_image, branch=branch, rejoin=True)
             if seed.reason == "y_junction":
                 last_fork, last_fork_at, fork_frames = seed, started, 1
                 rejoin_seen_at, rejoin_offset = started, approach_offset(seed)
+                rejoin_line = _stem_reference(seed, junction_image.shape[0])
                 seed_close = (seed.near_visible and seed.junction_y >= 0.75 * junction_image.shape[0]
                               and seed.path_offset is not None)
                 if seed_close:
@@ -170,6 +184,8 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
                     previous_path = last_fork
             if previous_path is not None and previous_path.path_line is not None:
                 detection = detector.detect(frame.image, branch=branch, previous_path=previous_path)
+            elif phase is ForkPhase.REJOIN:
+                detection = detector.detect(frame.image, branch=branch, rejoin=True)
             elif branch is not None:
                 detection = detector.detect(frame.image, branch=branch)
             else:
@@ -241,7 +257,7 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
                     last_fork = detection
                     last_fork_at = now
                     rejoin_seen_at, rejoin_offset = now, approach_offset(detection)
-                    rejoin_line = None
+                    rejoin_line = _stem_reference(detection, frame.image.shape[0])
                     seed_close = False
                     fork_frames += 1
                     centred = (abs(detection.junction_offset) <= REJOIN_OFFSET
