@@ -174,10 +174,38 @@ class ReverseTests(unittest.TestCase):
 
     def test_full_reverse_throttle_in_replay_and_alignment(self):
         run = Run([tape(), fork(center=160, end=160)] + [fork()] * 3)
-        self.assertEqual(run.run(throttle=0.15).reason, "returned_to_y")
-        self.assertEqual([t for t, _ in run.commands], [-0.15, -0.15])
+        self.assertEqual(run.run(throttle=0.18).reason, "returned_to_y")
+        self.assertEqual([t for t, _ in run.commands], [-0.18, -0.18])
         with self.assertRaises(ValueError):
-            route(throttle=0.16)
+            route(throttle=0.19)
+
+    def test_calibrated_reverse_matches_forward_duration(self):
+        steps = [RouteStep(i * 100_000_000, 10, 0.15, i == 0, 0, 0) for i in range(5)]
+        self.assertAlmostEqual(ReturnPath(steps, 0.18).ends[-1], 0.5)
+
+    def test_reverse_releases_turn_before_edge_even_during_recorded_fork(self):
+        for branch, side in (("right", 1), ("left", -1)):
+            positions = [160, 160, 160, 160, 190, 230, 286, 305]
+            images = [tape(center=x, end=x) for x in
+                      (160 + side * (p - 160) for p in positions)]
+            car = Run(images + [EdgeRecoveryTests.fragment(side, 205)] + [fork()] * 3)
+            self.assertEqual(car.run(branch, throttle=0.12).reason, "returned_to_y")
+            self.assertLess(abs(car.commands[5][1]), abs(car.samples[5]["replay_steering"]))
+            for sample in car.samples[6:9]:
+                self.assertLess(sample["steering_degrees"] * side, 0)
+            self.assertEqual(car.samples[8]["edge_recovery"], "partial")
+
+    def test_end_of_replay_requires_visible_edge_and_keeps_deadline(self):
+        approach = [tape()] * 6 + EdgeRecoveryTests.approach(1)
+        partial = EdgeRecoveryTests.fragment(1, 205)
+        car = Run(approach + [partial] * 6)
+        self.assertEqual(car.run(throttle=0.12).reason, "edge_lost")
+        self.assertIsNone(car.samples[10]["replay_steering"])
+        self.assertEqual(len(car.commands), 14)
+        self.assertLess(car.commands[-1][1], 0)
+        blank = Run(approach + [np.full_like(tape(), 225)])
+        self.assertEqual(blank.run(throttle=0.12).reason, "edge_lost")
+        self.assertEqual(len(blank.commands), 10)
 
     def test_off_center_and_angled_stems_need_correction(self):
         run = Run([fork(center=160, end=160), fork(center=122, end=152)] + [fork()] * 3)
@@ -254,7 +282,8 @@ class ReverseTests(unittest.TestCase):
             self.assertEqual([s["reverse_phase"] for s in car.samples[:4]],
                              ["acquire", "acquire", "replay", "assist"])
             assisted = car.samples[3]
-            self.assertGreater(assisted["correction_degrees"], 0)
+            # A stationary tape should not amplify a recorded turn.
+            self.assertEqual(assisted["correction_degrees"], 0)
             self.assertAlmostEqual(assisted["steering_degrees"],
                                    assisted["replay_steering"] + assisted["correction_degrees"])
             self.assertTrue(car.stopped)
@@ -292,7 +321,7 @@ class ReverseTests(unittest.TestCase):
                              offset=0, path_heading_degrees=0)) for i in range(5)]
             (folder / "frames.jsonl").write_text("\n".join(map(json.dumps, rows)))
             steps = load_route(folder, "right")
-            path = ReturnPath(steps, 0.1, time_scale=1.5)
+            path = ReturnPath(steps, 0.12, time_scale=1.5)
             self.assertEqual(path.at(0.12).steering, 8)
             self.assertEqual(path.at(0.16).steering, 9)
             self.assertIsNone(path.at(0.7))

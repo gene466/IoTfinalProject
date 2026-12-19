@@ -15,6 +15,7 @@ class Edge:
     recovery: str = ""
     offset: float = 0.0
     heading: float = 0.0
+    outward_rate: float = 0.0  # image widths per second
 
 
 def _side_fragment(image, threshold, side):
@@ -67,12 +68,15 @@ class EdgeTracker:
         side = -1 if x < 0.5 else 1
         margin = min(x, 1 - x)
         projected = margin
+        outward_rate = 0.0
         previous = self.last
         if previous is not None:
             dt = (timestamp_ns - previous[0]) / 1e9
             if 0 < dt <= 0.25:
                 dx = side * (x - previous[1])
-                projected -= max(-0.12, min(0.12, dx * 0.12 / max(dt, 1 / 30)))
+                rate = dx / max(dt, 1 / 30)
+                projected -= max(-0.12, min(0.12, rate * 0.12))
+                outward_rate = max(0.0, rate)
 
         self.confirmations += 1
         if self.recovering and self.confirmations < 2:
@@ -86,7 +90,7 @@ class EdgeTracker:
             self.side = side
         self.last = (timestamp_ns, x, d.offset, d.path_heading_degrees or 0.0)
         strength = max(0.0, min(1.0, (0.20 - projected) / 0.15))
-        return Edge(side, strength)
+        return Edge(side, strength, outward_rate=outward_rate)
 
     def _missing(self, d, image, timestamp_ns):
         self.confirmations = 0

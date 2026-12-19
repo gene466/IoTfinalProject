@@ -88,7 +88,7 @@ def main() -> int:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--drive", action="store_true", help="enable motor and steering")
     common.add_argument("--reverse-throttle", type=float, default=0.18,
-                        help="reverse magnitude, 0.09 to 0.15 (default 0.15)")
+                        help="reverse magnitude, 0.09 to 0.18 (default 0.18)")
     common.add_argument("--reverse-acquire-seconds", type=float, default=1.25,
                         help="time to find tape after a straight endpoint stop (0 to 2, default 1.25)")
     common.add_argument("--reverse-time-scale", type=float, default=1.0,
@@ -137,7 +137,7 @@ def main() -> int:
                     drive.stop()
                     sleep(0.5)
 
-                    print("Backward: throttle=-0.15")
+                    print("Backward: throttle=-0.18")
                     drive.set_throttle(-0.18)
                     sleep(3)
 
@@ -152,8 +152,8 @@ def main() -> int:
         return 0
 
     if args.command in ("follow-line", "reverse-to-y"):
-        if not 0.09 <= args.reverse_throttle <= 0.2:
-            parser.error("--reverse-throttle must be between 0.09 and 0.15")
+        if not 0.09 <= args.reverse_throttle <= 0.18:
+            parser.error("--reverse-throttle must be between 0.09 and 0.18")
         if not 0 <= args.reverse_acquire_seconds <= 2:
             parser.error("--reverse-acquire-seconds must be between 0 and 2")
         if not 0.5 <= args.reverse_time_scale <= 2:
