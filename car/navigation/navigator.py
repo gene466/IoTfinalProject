@@ -424,8 +424,7 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
             elif phase is ForkPhase.REJOIN:
                 virtual_line_offset = rejoin_offset
                 steering = recovery_steering(virtual_line_offset)
-                commanded_throttle = (throttle if fork_visible and center_missing_since is None
-                                      else min(throttle, BRANCH_THROTTLE_LIMIT))
+                commanded_throttle = throttle
                 if center_entry:
                     commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
             elif (phase is ForkPhase.APPROACH and branch == "center" and fork_visible
