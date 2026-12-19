@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'demo.dart';
+import 'live.dart';
 
 const ink = Color(0xff103c39),
     green = Color(0xff007967),
@@ -19,7 +20,9 @@ class WasteApp extends StatelessWidget {
       ).copyWith(primary: green, onSurface: ink),
       scaffoldBackgroundColor: const Color(0xfff3f6f4),
     ),
-    home: const Dashboard(),
+    home: const String.fromEnvironment('API_URL').isEmpty
+        ? const Dashboard()
+        : const LiveBins(),
   );
 }
 

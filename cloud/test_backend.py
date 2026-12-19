@@ -34,6 +34,15 @@ class BackendTests(unittest.TestCase):
             "body": '{"bin_id":"bin01"}', "pathParameters": {"task_id": task_id}}, None)
         return response["statusCode"], json.loads(response["body"])
 
+    def test_distance(self):
+        self.send("bins/bin01/status", "bin01", 1, fill_level=80, distance_cm=11.2)
+        state = self.api("GET /bins")[1]["bins"][0]
+        self.assertEqual((state["distance_cm"], state["status"]), (11.2, "full"))
+        with self.assertRaises(ValueError):
+            self.send("bins/bin01/status", "bin01", 2, fill_level=100, distance_cm=0)
+        self.send("bins/bin01/status", "bin01", 2, fill_level=50)
+        self.assertIsNone(self.api("GET /bins")[1]["bins"][0]["distance_cm"])
+
     def test_lifecycle(self):
         self.send("bins/bin01/status", "bin01", -1, fill_level=1)
         self.assertEqual(self.api("GET /bins")[1]["bins"][0]["fill_level"], 85.5)

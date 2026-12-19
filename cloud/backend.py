@@ -125,7 +125,13 @@ def ingest(event, now):
         return
     if key in BINS and topic == f"smartwaste/bins/{key}/status":
         level = percent(event["fill_level"])
-        fields = dict(fill_level=level, status="full" if level >= 80 else "normal")
+        distance = event.get("distance_cm")
+        if distance is not None:
+            if type(distance) not in (int, float, Decimal) or not 2 <= distance <= 350:
+                raise ValueError("invalid Grove distance")
+            distance = Decimal(str(distance))
+        fields = dict(fill_level=level, distance_cm=distance,
+                      status="full" if level >= 80 else "normal")
     elif key == CAR and topic == f"smartwaste/car/{CAR}/status":
         battery = event.get("battery_level")
         fields = dict(status=event["status"], location=event.get("location"),

@@ -52,7 +52,9 @@ client = add("Client", "Cognito::UserPoolClient", UserPoolId=pool, GenerateSecre
              ExplicitAuthFlows=["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"],
              PreventUserExistenceErrors="ENABLED")
 outputs.update(UserPoolId=pool, ClientId=client)
-api = add("Api", "ApiGatewayV2::Api", ProtocolType="HTTP", Name=ref("AWS::StackName"))
+api = add("Api", "ApiGatewayV2::Api", ProtocolType="HTTP", Name=ref("AWS::StackName"),
+          CorsConfiguration=dict(AllowOrigins=["http://localhost:5050", "http://127.0.0.1:5050"],
+                                 AllowMethods=["GET"], AllowHeaders=["authorization"]))
 outputs["ApiUrl"] = attr("Api", "ApiEndpoint")
 auth = add("Auth", "ApiGatewayV2::Authorizer", ApiId=api, AuthorizerType="JWT",
            Name="Cognito", IdentitySource=["$request.header.Authorization"],

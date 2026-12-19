@@ -20,7 +20,7 @@ python3 smoke.py
 ```
 
 4. 實機串接時，在 AWS IoT Core 為 bin01、bin02、car01 建立各自的 Thing 和啟用的 X.509 憑證。為各憑證附加堆疊 Outputs 中同名的 bin01Policy、bin02Policy、car01Policy。將 IoT 主機、對應憑證、私鑰和 Amazon Root CA 1 安全交給各設備負責人，Client ID 使用對應名稱。私鑰僅存放於相應設備的安全位置，不要提交 Git 或傳到聊天。
-5. 之後 App 串接需要 Outputs 的 ApiUrl、UserPoolId、ClientId 及區域。此使用者集區僅允許管理者建立使用者。測試登入時用 Cognito 建立專用帳號，API 使用 Authorization Bearer JWT。此版尚未開放瀏覽器跨來源 API 存取。
+5. 之後 App 串接需要 Outputs 的 ApiUrl、UserPoolId、ClientId 及區域。此使用者集區僅允許管理者建立使用者。測試登入時用 Cognito 建立專用帳號，API 使用 Authorization Bearer JWT。已允許 http://localhost:5050 和 http://127.0.0.1:5050 的 GET 查詢。Grove 實測流程請看 [垃圾桶操作手冊](../trashcan/README.md)。
 
 如部署失敗，查看 CloudFormation → smartwaste → Events 的第一筆 CREATE_FAILED 或 UPDATE_FAILED 原因。移除堆疊前，先從憑證卸下堆疊建立的 IoT 政策。兩張資料表採 Retain，刪除堆疊會保留資料表並可能持續計費。
 
