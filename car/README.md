@@ -10,7 +10,7 @@
 
 ## 即時監看與錄影
 
-在 Raspberry Pi 的 `car/` 資料夾執行。先讓鏡頭對準黑線，試看時不加 `--drive`，失線仍會結束這次測試。
+在 Raspberry Pi 的 `car/` 資料夾執行。先讓鏡頭對準黑線，試看時不加 `--drive`，失線仍會結束這次測試。省略 `--duration` 時不設單段時間上限。
 
 ```bash
 python main.py follow-line --panel --duration 7 --branch left

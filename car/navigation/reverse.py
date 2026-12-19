@@ -48,7 +48,7 @@ class ReturnPath:
     def __init__(self, steps, throttle, time_scale=1.0):
         if not 0.09 <= throttle <= 0.2 or not 0.5 <= time_scale <= 2:
             raise ValueError("Invalid reverse throttle or time scale")
-        if not 3 <= len(steps) <= 600:
+        if len(steps) < 3:
             raise ValueError("Need a forward recording with a Y and an exit")
         for step in steps:
             if (not 0.09 <= step.throttle <= 0.15 or not abs(step.steering) <= STEERING_LIMIT_DEGREES
@@ -104,6 +104,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
     """Stop on a visible Y junction, loss of vision, or a bounded timeout."""
     if not 0 <= acquire_seconds <= 2:
         raise ValueError("Invalid endpoint acquisition time")
+    duration = float("inf") if duration is None else duration
     started = monotonic()
     edges = EdgeTracker()
     first_motion = None

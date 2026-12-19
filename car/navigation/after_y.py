@@ -1,6 +1,7 @@
 """Maneuvers starting at a stopped, possibly off-centre Y junction."""
 
 from collections import deque
+from math import isfinite
 from time import monotonic, monotonic_ns
 
 from navigation.actuators.drive import STEERING_LIMIT_DEGREES
@@ -14,8 +15,10 @@ from navigation.reverse import ReturnPath, reverse_feedback
 def _enter_branch(camera, branch, duration, *, throttle=0.10, kp=30.0,
                   left_turn_scale=1.15, drive=None, panel=None, debug_dir=None,
                   report=print, junction_image=None):
-    if not 0 < duration <= 10 or not 0.09 <= throttle <= 0.15 or not 0 < kp <= 60:
-        raise ValueError("Invalid branch duration, throttle or gain")
+    if duration is not None and (not isfinite(duration) or duration <= 0):
+        raise ValueError("Invalid branch duration")
+    if not 0.09 <= throttle <= 0.15 or not 0 < kp <= 60:
+        raise ValueError("Invalid branch throttle or gain")
     if not 0.8 <= left_turn_scale <= 1.5:
         raise ValueError("Invalid left turn scale")
     detector = LineDetector(DetectorConfig(allow_distant_fork=True))
@@ -43,8 +46,9 @@ def enter_right_branch(camera, duration, **options) -> FollowResult:
 def reverse_to_start(camera, path: ReturnPath, duration, *, drive=None, panel=None,
                      debug_dir=None, report=print) -> FollowResult:
     """Back along the stem, estimating the start from the outbound approach."""
-    if not 0 < duration <= 10:
+    if duration is not None and (not isfinite(duration) or duration <= 0):
         raise ValueError("Invalid reverse duration")
+    duration = float("inf") if duration is None else duration
     detector = LineDetector(DetectorConfig(allow_distant_fork=True))
     recent = deque(maxlen=120)
     started = monotonic()

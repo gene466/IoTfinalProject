@@ -181,16 +181,18 @@ class AfterYTests(unittest.TestCase):
         self.assertEqual(LineDetector().detect(clipped_fork, "right").reason, "line")
         for seed in (None, trident(230)):
             for action, side in ((enter_left_branch, -1), (enter_right_branch, 1)):
-                car = Run([clipped_fork] * 7 + [trident(165), trident(220)]
+                stem_frames = 110
+                car = Run([clipped_fork] * stem_frames + [trident(165), trident(220)]
                           + [tape()] * 4 + [tape(180)])
-                self.assertEqual(simulate(car, action, junction_image=seed).reason, "short_line")
-                for i in range(7):
+                self.assertEqual(simulate(car, action, duration=None, junction_image=seed).reason,
+                                 "short_line")
+                for i in range(stem_frames):
                     self.assertEqual(car.samples[i]["detection"].reason, "line")
                     self.assertEqual(car.samples[i]["fork_phase"], "rejoin")
                     self.assertGreater(car.commands[i][0], 0)
                     self.assertLess(car.commands[i][1], 0)
-                self.assertEqual(car.samples[7]["fork_phase"], "turn")
-                self.assertGreater(side * car.commands[7][1], 0)
+                self.assertEqual(car.samples[stem_frames]["fork_phase"], "turn")
+                self.assertGreater(side * car.commands[stem_frames][1], 0)
                 self.assertTrue(car.stopped)
 
     def test_rejoin_stops_when_tape_remains_lost(self):
@@ -292,7 +294,9 @@ class AfterYTests(unittest.TestCase):
             car = Run(images)
             outbound = "center" if action == "center" else "left"
             args = ["main.py", "follow-line", "--branch", outbound, "--return-to-y",
-                    "--duration", "5", "--after-y", action, "--drive"]
+                    "--after-y", action, "--drive"]
+            if action == "center":
+                args.extend(["--duration", "60"])
             def now_ns():
                 return car.frame * 100_000_000
 

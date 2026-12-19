@@ -111,6 +111,8 @@ def main() -> int:
     drive_check.add_argument("--duration", type=float, default=1.0, help="seconds, at most 5")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--drive", action="store_true", help="enable motor and steering")
+    common.add_argument("--duration", type=float,
+                        help="optional time limit per stage in seconds (default: unlimited)")
     common.add_argument("--after-y", choices=("left", "center", "right", "home"),
                         help="after returning to the junction, enter an arm or reverse along the stem")
     common.add_argument("--left-turn-scale", type=float, default=1.15,
@@ -133,7 +135,6 @@ def main() -> int:
     reverse = commands.add_parser("reverse-to-y", parents=[common],
                                   help="backtrack a previous forward panel recording")
     reverse.add_argument("--route", type=Path, required=True, help="panel directory or frames.jsonl")
-    reverse.add_argument("--duration", type=float, default=10.0)
     reverse.add_argument("--branch", choices=("left", "center", "right"), required=True)
     follow = commands.add_parser(
         "follow-line", parents=[common], help="follow a black line, camera-only unless --drive"
@@ -142,7 +143,6 @@ def main() -> int:
                         help="select an outgoing arm at the junction")
     follow.add_argument("--return-to-y", action="store_true",
                         help="keep the forward trace and offer a reverse run after stopping")
-    follow.add_argument("--duration", type=float, default=3.0, help="seconds, at most 10")
     follow.add_argument("--corner-line-loss-seconds", type=float, default=0.5,
                         help="stop after this many seconds without a near line during a corner (0.5 to 3)")
     args = parser.parse_args()
@@ -192,8 +192,8 @@ def main() -> int:
             parser.error("--left-turn-scale must be between 0.8 and 1.5")
         if args.panel and not 1 <= args.panel_port <= 65535:
             parser.error("--panel-port must be between 1 and 65535")
-        if not isfinite(args.duration) or not 0 < args.duration <= 10:
-            parser.error("--duration must be greater than 0 and at most 10 seconds")
+        if args.duration is not None and (not isfinite(args.duration) or args.duration <= 0):
+            parser.error("--duration must be a positive finite number of seconds")
         if not 0.09 <= args.throttle <= 0.15:
             parser.error("--throttle must be between 0.09 and 0.15")
         if not 0 < args.kp <= 60:

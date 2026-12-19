@@ -183,6 +183,12 @@ class ReverseTests(unittest.TestCase):
         steps = [RouteStep(i * 100_000_000, 10, 0.15, i == 0, 0, 0) for i in range(5)]
         self.assertAlmostEqual(ReturnPath(steps, 0.18).ends[-1], 0.5)
 
+    def test_long_recording_can_be_replayed(self):
+        steps = [RouteStep(i * 100_000_000, 0, 0.15, i == 0, 0, 0) for i in range(700)]
+        path = ReturnPath(steps, 0.18)
+        self.assertEqual(path.at(65.05), steps[49])
+        self.assertIsNone(path.at(71))
+
     def test_track_until_fork_well_after_replay(self):
         for branch, x in (("left", 95), ("right", 150)):
             car = Run([tape()] * 12 + [tape(center=x, end=x)] * 20 + [fork(210)])

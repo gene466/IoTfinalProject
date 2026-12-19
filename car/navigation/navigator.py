@@ -88,7 +88,7 @@ class RouteStep:
     heading: float
 
 
-def follow_line(camera, detector, controller, duration: float, throttle: float,
+def follow_line(camera, detector, controller, duration: float | None, throttle: float,
                 drive=None, report=print, debug_dir: Path | None = None,
                 corner_line_loss_seconds: float = CORNER_LINE_LOSS_SECONDS,
                 branch: str | None = None, panel=None, left_turn_scale: float = 1.15,
@@ -96,6 +96,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
     """Follow tape with bounded edge recovery on a requested branch."""
     if from_y and branch not in ("left", "center", "right"):
         raise ValueError("Starting from a junction requires an outgoing branch")
+    duration = float("inf") if duration is None else duration
     maintain_branch = from_y or branch == "center"
     side = {"left": -1, "center": 0, "right": 1}.get(branch, 0)
     started = monotonic()

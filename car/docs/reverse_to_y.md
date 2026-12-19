@@ -13,10 +13,10 @@ python main.py drive-check --throttle -0.15 --steering 0 --duration 0.5
 ## 同一次試跑往返
 
 ```bash
-python main.py follow-line --branch right --kp 30 --throttle 0.15 --duration 10 --return-to-y --panel --drive
+python main.py follow-line --branch right --kp 30 --throttle 0.15 --return-to-y --panel --drive
 ```
 
-- 左支線使用 `--branch left`。拔掉 `--drive` 參數可手動移動相機測試，不會啟動馬達。面板連線方式見 [README](../README.md)。每段各自受 `--duration` 限制，最多 10 秒。
+- 左支線使用 `--branch left`。拔掉 `--drive` 參數可手動移動相機測試，不會啟動馬達。面板連線方式見 [README](../README.md)。預設沒有單段時間上限。如需限時，可用 `--duration` 指定每段的秒數。
 - 加上 `--return-to-y` 才會在已進入支線、近端線仍居中且變短時提早停止去程，盡量保留一段可見黑線。此時可能顯示 `short_line`。程式也接受 `duration_complete` 或 `no_candidate` 作為去程暫停原因，這些原因都不代表必然到站。
 - 實車會先停車等待。確認車子確實到達預期起倒位置、後方路徑淨空且未搬動，再於終端按 Enter。若中途偏離、失線或車子已被搬動，請按 Ctrl+C 取消。注意：前鏡頭在膠帶終點只看到地板時，按 Enter 仍會啟動倒車。
 - 面板顯示行駛階段與負油門。往返合併為同一個 `run.avi`，停車等待不會持續錄影。`frames.jsonl` 中倒車幀有 `reverse=true`。使用 `--debug-dir` 時，回程的個別影格保存在其 `reverse/` 子目錄。
@@ -26,7 +26,7 @@ python main.py follow-line --branch right --kp 30 --throttle 0.15 --duration 10 
 車子仍在原本的去程終點且朝向未變時，可指定該次面板資料夾或其中的 `frames.jsonl`。將下方路徑換成實際目錄，分支要與去程相同。
 
 ```bash
-python main.py reverse-to-y --branch right --route data/panel/20261219-185307-824742 --duration 10 --panel --drive
+python main.py reverse-to-y --branch right --route data/panel/20261219-185307-824742 --panel --drive
 ```
 
 需有拍到 Y 和進入支線後的前進紀錄。單獨的 AVI 或缺少時間戳的除錯檔無法重建去程。舊面板資料若缺少 branch 欄位，程式無法替你核對左右。
@@ -36,7 +36,7 @@ python main.py reverse-to-y --branch right --route data/panel/20261219-185307-82
 `--branch` 指去程走的支線，`--after-y` 指倒回路口之後要做的動作。兩者可獨立指定。以下示範去程走右岔，倒回 Y 再走左岔。先在 `car/` 執行相機測試，手動移動相機模擬行程。實車才加上 `--drive`。
 
 ```bash
-python main.py follow-line --branch right --return-to-y --after-y left --duration 10 --kp 30 --throttle 0.10 --panel
+python main.py follow-line --branch right --return-to-y --after-y left --kp 30 --throttle 0.10 --panel
 ```
 
 | 參數 | `navigation.after_y` 函式 | 動作 |
@@ -46,11 +46,11 @@ python main.py follow-line --branch right --return-to-y --after-y left --duratio
 | `--after-y right` | `enter_right_branch(camera, duration, **options)` | 前進右岔並循線 |
 | `--after-y home` | `reverse_to_start(camera, path, duration, **options)` | 沿主幹倒車至估計起點，`path` 沿用本趟 `ReturnPath` |
 
-使用舊紀錄時，同樣可在 `reverse-to-y` 加上 `--after-y home` 等參數。只有倒車停止原因為 `returned_to_y` 才接續。實車在路口停車後會再等一次 Enter。確認前後淨空、車身未搬動再繼續。接著往前時會用倒車停下那一幀的路口幾何協助接上當下影像，再用前一幀目標線的位置及角度從可見膠帶中接續追蹤。每段各自受 `--duration` 限制。面板紀錄欄位為 `after_y`，除錯影格存於 `--debug-dir` 下的 `after_y/`。
+使用舊紀錄時，同樣可在 `reverse-to-y` 加上 `--after-y home` 等參數。只有倒車停止原因為 `returned_to_y` 才接續。實車在路口停車後會再等一次 Enter。確認前後淨空、車身未搬動再繼續。接著往前時會用倒車停下那一幀的路口幾何協助接上當下影像，再用前一幀目標線的位置及角度從可見膠帶中接續追蹤。面板紀錄欄位為 `after_y`，除錯影格存於 `--debug-dir` 下的 `after_y/`。
 
 ### 前進左、中、右支線
 
-若鏡頭只辨識到近端黑線，車會低速沿線前進，等看清路口再切入指定支線。等待重新看見路口的時間包含在該段的 `--duration` 內。
+若鏡頭只辨識到近端黑線，車會低速沿線前進，等看清路口再切入指定支線。若有設定 `--duration`，等待重新看見路口的時間也計入。
 
 要加強回到黑線的力道，可指定 `--throttle 0.15`。這也會調整去程油門。看得到主幹時，靠近路口的控制偏移取近端位置的 65% 和交會點的 35%。偏離約 80 像素（320 像素寬）時舵角達到 30°。只看到 V 字時用交會點定位。
 
@@ -87,7 +87,7 @@ python main.py follow-line --branch right --return-to-y --after-y left --duratio
 
 1. 倒序回放去程舵角，保留正負號。前進 0.15 對應倒車 0.18，因此每段回放秒數為去程秒數 × 去程油門 × 1.2 ÷ 倒車油門大小 × 時間倍率。其他油門下的速度比例是估算值。
 2. 前鏡頭搜尋全畫面的分叉，單線偵測使用下方 85%。連續兩幀可見近端黑線且目前為單線時進入 `assist`。黑線往畫面外移得越快，越早收回同方向的舵角。預測黑線將貼近邊緣時，逐漸反打至 10°，已經往內修正更多時保留原舵角。總舵角限制在 ±30°。
-3. 回放結束後，依黑線近端偏移和方向角調整舵角。循跡不另設時限，整段回程仍受 `--duration` 限制。
+3. 回放結束後，依黑線近端偏移和方向角調整舵角。若有設定 `--duration`，它涵蓋整段回程。
 4. `--reverse-throttle` 預設 0.20，範圍 0.09 到 0.20。`--reverse-time-scale` 預設 1.0，範圍 0.5 到 2，調整回放時間與沿主幹倒回起點的估計時間。
 
 | 停止原因 | 判讀 |
