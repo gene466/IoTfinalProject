@@ -45,7 +45,7 @@ class ReturnPath:
     """Estimate travel by integrating throttle over time, anchored at the fork."""
 
     def __init__(self, steps, throttle, time_scale=1.0):
-        if not 0.09 <= throttle <= 0.15 or not 0.5 <= time_scale <= 2:
+        if not 0.09 <= throttle <= 0.18 or not 0.5 <= time_scale <= 2:
             raise ValueError("Invalid reverse throttle or time scale")
         if not 3 <= len(steps) <= 600:
             raise ValueError("Need a forward recording with a Y and an exit")
@@ -70,7 +70,7 @@ class ReturnPath:
         elapsed = 0.0
         for i in range(len(steps) - 1, forks[0] - 1, -1):
             dt = intervals[min(i, len(intervals) - 1)]
-            elapsed += dt * steps[i].throttle / throttle * time_scale
+            elapsed += dt * (steps[i].throttle * 1.2) / throttle * time_scale
             self.ends.append(elapsed)
 
     def at(self, elapsed):
