@@ -60,6 +60,7 @@ class LineDetection:
     path_target: tuple[float, float] | None = None
     path_heading_degrees: float | None = None
     path_offset: float | None = None
+    single_track: bool = False
 
 
 class LineDetector:
@@ -257,11 +258,14 @@ def _track_selected_branch(mask: np.ndarray, roi_top_y: int, width: int,
                            reference_x_fraction: float) -> LineDetection | None:
     """Follow the chosen diagonal after the Y's stem leaves the camera view."""
     points = []
+    single_track = True
     minimum_width = max(5, int(width * 0.025))
     for y in range(int(height * 0.3), height, 3):
         runs = _dark_runs(mask[y], minimum_width)
         if not runs:
             continue
+        if len(runs) > 1:
+            single_track = False
         start, end = runs[0] if branch == "left" else runs[-1]
         if end - start > width * 0.42:
             continue
@@ -298,7 +302,7 @@ def _track_selected_branch(mask: np.ndarray, roi_top_y: int, width: int,
          max(y for y, _ in points) - min(y for y, _ in points) + 1),
         roi_top_y, threshold, 0, (far_x - near_x) / half_width,
         path_line=path[0], path_target=path[1],
-        path_heading_degrees=path[2], path_offset=path[3],
+        path_heading_degrees=path[2], path_offset=path[3], single_track=single_track,
     )
 
 

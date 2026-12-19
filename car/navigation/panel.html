@@ -36,6 +36,7 @@ dd{margin:7px 0;overflow-wrap:anywhere}footer{border-top:1px solid #304054;paddi
 <div><dt>近端可見</dt><dd id="near">—</dd></div>
 <div><dt>灰階門檻</dt><dd id="threshold">—</dd></div>
 <div><dt>路徑偏移</dt><dd id="offset">—</dd></div>
+<div><dt>控制偏移</dt><dd id="control">—</dd></div>
 <div><dt>轉向指令</dt><dd id="angle">—</dd></div>
 <div><dt>油門指令</dt><dd id="throttle">—</dd></div>
 <div><dt>錄影漏幀</dt><dd id="drops">0</dd></div>
@@ -63,6 +64,7 @@ async function show(index) {
   el('near').textContent = d.near_visible ? '是' : '否'
   el('threshold').textContent = d.threshold
   el('offset').textContent = d.path_offset?.toFixed(3) ?? '—'
+  el('control').textContent = info.virtual_line_offset?.toFixed(3) ?? '—'
   el('angle').textContent = info.steering_degrees == null ? '—' : info.steering_degrees.toFixed(1)+'°'
   el('throttle').textContent = info.commanded_throttle?.toFixed(2) ?? '—'
 }

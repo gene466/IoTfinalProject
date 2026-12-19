@@ -19,7 +19,7 @@ def follow_line_command(args) -> int:
 
     controller = SteeringController(
         kp=args.kp,
-        ki=args.kp * 0.04 if args.branch else 0.0,
+        ki=0.0,  # Do not carry accumulated turn error onto the exit straight.
         kd=args.kp * 0.02 if args.branch else 0.0,
     )
     detector = LineDetector()

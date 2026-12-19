@@ -82,6 +82,48 @@ class NavigationTests(unittest.TestCase):
         controller.reset_error()
         self.assertGreater(controller.update(0.1, dt=0.1), 1.0)
 
+    def test_exit_releases_turn_but_preserves_entry_smoothing(self) -> None:
+        for side in (-1, 1):
+            controller = SteeringController(kp=30)
+            self.assertAlmostEqual(controller.update(side), side * 18)
+            self.assertAlmostEqual(controller.update(0, unwind=True), side * 1.8)
+            self.assertLess(side * controller.update(-side * 0.2, unwind=True), 0)
+
+    def test_exit_corrects_near_drift_and_releases_branch_once(self) -> None:
+        for branch, side in (("right", 1), ("left", -1)):
+            requests = []
+            straight = detection(reason="selected_branch", center_x=122, path_offset=0,
+                                 path_heading_degrees=2)
+            straight.single_track = True
+            split = detection(reason="selected_branch", center_x=122, path_offset=0,
+                              path_heading_degrees=2)
+            split.single_track = False
+            samples = iter([
+                detection(reason="y_junction", center_x=122, path_offset=side * 0.6,
+                          junction_y=100),
+                detection(reason="selected_branch", center_x=122 - side * 64,
+                          offset=-side * 0.4, path_offset=side * 0.1,
+                          path_heading_degrees=side * 30),
+                straight, straight, split, straight, straight, straight,
+                detection(reason="line", center_x=122, path_offset=0),
+                detection(False, False, None, "no_candidate"),
+            ])
+
+            def detect(image, branch=None):
+                requests.append(branch)
+                return next(samples)
+
+            drive = FakeDrive()
+            result = follow_line(FakeCamera(), SimpleNamespace(detect=detect),
+                                 SteeringController(kp=30), 1, 0.1, drive=drive,
+                                 report=lambda _: None, branch=branch)
+            self.assertEqual(requests, [branch] * 8 + [None, None])
+            self.assertGreater(side * drive.commands[0][1], 0)
+            self.assertLess(side * drive.commands[1][1], 0)
+            self.assertEqual(result.reason, "no_candidate")
+            self.assertEqual(len(drive.commands), 9)
+            self.assertEqual(drive.stops, 1)
+
     def test_branch_slows_for_large_steering(self) -> None:
         class BranchDetector:
             def detect(self, _image, branch):

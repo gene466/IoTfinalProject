@@ -35,6 +35,8 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
     corner_last_visible = 0.0
     reacquired_frames = 0
     branch_seen = False
+    branch_complete = False
+    aligned_frames = 0
     last_branch_x = None
     last_frame_ns = None
     recent = deque(maxlen=120) if debug_dir is not None else None
@@ -43,8 +45,10 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
         while monotonic() - started < duration:
             frame = camera.capture_frame()
             frames += 1
-            detection = (detector.detect(frame.image, branch=branch) if branch is not None
-                         else detector.detect(frame.image))
+            if branch is not None and not branch_complete:
+                detection = detector.detect(frame.image, branch=branch)
+            else:
+                detection = detector.detect(frame.image)
             age = (monotonic_ns() - frame.received_at_ns) / 1e9
             sample = None
             if recent is not None or panel is not None:
@@ -114,7 +118,29 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                         return FollowResult("branch_geometry_lost", frames,
                                             monotonic() - started)
                     virtual_line_offset = detection.offset
-                steering = controller.update(virtual_line_offset, dt=dt)
+                exiting = branch_seen and detection.reason != "y_junction"
+                if exiting and not branch_complete:
+                    # The stem at a Y is not the selected arm. Only use the
+                    # near position once the fork itself is out of view.
+                    side = 1 if branch == "right" else -1
+                    # Blend only to unwind. Never weaken a stronger correction
+                    # already requested by the look-ahead point.
+                    blended = 0.6 * virtual_line_offset + 0.4 * detection.offset
+                    if side * blended < side * virtual_line_offset:
+                        virtual_line_offset = blended
+                    heading = detection.path_heading_degrees
+                    single = detection.reason == "line" or getattr(detection, "single_track", False)
+                    aligned = (single and heading is not None and abs(heading) <= 10
+                               and abs(detection.offset) <= 0.25)
+                    aligned_frames = aligned_frames + 1 if aligned else 0
+                elif not exiting:
+                    aligned_frames = 0
+                steering = controller.update(virtual_line_offset, dt=dt, unwind=exiting)
+                if aligned_frames >= 3:
+                    branch_complete = True
+                    aligned_frames = 0
+                    controller.reset_error()
+                    report(f"frame {frame.frame_id}: branch complete; following single line")
                 if detection.reason == "y_junction":
                     heading = getattr(detection, "path_heading_degrees", None)
                     if heading is not None:
@@ -144,7 +170,9 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 branch_text = "" if branch is None else f", branch={branch}"
                 path_text = ""
                 if branch is not None:
-                    path_text = f", path_offset={virtual_line_offset:+.2f}"
+                    path_text = f", control_offset={virtual_line_offset:+.2f}"
+                    if detection.path_offset is not None:
+                        path_text += f", path_offset={detection.path_offset:+.2f}"
                     heading = getattr(detection, "path_heading_degrees", None)
                     if heading is not None:
                         path_text += f", heading={heading:+.0f} deg"
