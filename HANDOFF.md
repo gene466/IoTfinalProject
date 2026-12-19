@@ -1,13 +1,14 @@
 # IoTfinalProject 交接給下一位 Codex
 
-更新：2026-12-18。這份文件供換電腦後快速接續工作。專案目前優先完成 Raspberry Pi 小車的**相機黑線循跡**；MQTT 派車、收垃圾、回站與倒垃圾留待循跡能穩定運作後處理。
+更新：2026-12-19。這份文件供換電腦後快速接續工作。Raspberry Pi 小車已能以相機追蹤黑色膠帶並選擇 Y 字支線；使用者已回報最新版本實車可以跑。下一階段可整理這次實測紀錄，再接 MQTT 派車、收垃圾、回站與倒垃圾。
 
 ## 先知道的狀態
 
 - 車是 Raspberry Pi 3 Model B，CSI Camera Module v2.1（IMX219）。馬達接 M4，MG996R 轉向舵機接 Servo 7，控制板使用 PCA9685 `0x60`、50 Hz。使用者已用 `drive-check` 確認**正 throttle 讓車前進、正 steering 讓前輪略向右轉**；接線細節見 [硬體文件](car/docs/car_hardware.md)。
 - 鏡頭已調回最朝地面的檔位。舊的尖銳 90° U 形已換成黑色膠帶 Y 字賽道；舊 U 彎的失敗紀錄見 [循跡文件](car/docs/line_following.md)。
-- `main.py follow-line --branch left|right` 已可從命令列選 Y 字支線，未來 MQTT 可把路線傳給 `follow_line(..., branch=...)`。2026-12-18 實車從中央直線距交會點約 40–45 公分出發，`--throttle 0.15 --kp 30`：左支線約 3.08 秒、右支線約 4.29 秒，現場確認兩側都走到各自的膠帶末端。右支線貼線程度較好；末端因 `no_candidate` 自動停車。操作見 [Y 字分岔文件](car/docs/y_branching.md)。
+- `main.py follow-line --branch left|right` 可從命令列選 Y 字支線，未來 MQTT 可把路線傳給 `follow_line(..., branch=...)`。2026-12-18 的較早版本已實車確認左右兩側都能走到膠帶末端；其後鏡頭位置改動，曾多次在 Y 字頭失線。2026-12-19 改以選定支線的擬合路徑和 PID 控制轉向後，使用者回報**最新版本實車可以跑**。這次回報未附新逐幀紀錄，最新版本左右兩側的實際終點與停車原因尚未記下。操作與修改脈絡見 [Y 字分岔文件](car/docs/y_branching.md)。
 - RPi Camera Module v2.1 可用，取像 `320×240`、目標 15 FPS。直線偏移可自動修正，不用要求使用者把車精準置中。+30° 舵機命令已確認能右轉，架空時無卡住或異音；左轉也已實車驗證。
+- 2026-12-19 的新鏡頭照片將 320 像素畫面的循跡零點校準到 x=122。Y 字辨識器從選定支線的多個影像高度擬合路徑，算出控制用 `path_offset` 和影像斜率 `heading`；PID 使用 `path_offset`，原始 `offset` 留作診斷。標註圖的洋紅線是支線及其延長線，青色圓點是控制目標。分岔時會依斜率提前轉向，轉向需求大時將 throttle 從設定值逐步降至不高於 `0.10`。新版本在 RPi 上通過 30 項 Python 測試，左右舊試跑影格已離線回放；使用者其後完成實車試跑並回報可跑。
 
 ## 檔案閱讀順序
 
@@ -18,17 +19,17 @@
 | 3 | [car/docs/car_hardware.md](car/docs/car_hardware.md) | 實際接線、通道及已確認的控制方向 |
 | 4 | [car/README.md](car/README.md)、[car/requirement.txt](car/requirement.txt) | 專案架構、RPi 安裝與虛擬環境 |
 | 5 | [car/main.py](car/main.py) | CLI 入口：`drive-check`、`follow-line --branch left|right --drive` |
-| 6 | [car/navigation/camera/capture.py](car/navigation/camera/capture.py)、[line_detector.py](car/navigation/camera/line_detector.py) | Picamera2 影格與黑線位置；先理解 `found` 和 `near_visible` |
-| 7 | [car/navigation/navigator.py](car/navigation/navigator.py)、[controller.py](car/navigation/controller.py)、[safety.py](car/navigation/safety.py) | 即時迴圈、比例轉向、影格期限及馬達 watchdog |
+| 6 | [car/navigation/camera/capture.py](car/navigation/camera/capture.py)、[line_detector.py](car/navigation/camera/line_detector.py) | Picamera2 影格、黑線位置及擬合支線；先理解 `found`、`near_visible`、`path_offset` |
+| 7 | [car/navigation/navigator.py](car/navigation/navigator.py)、[controller.py](car/navigation/controller.py)、[safety.py](car/navigation/safety.py) | 支線切換、PID 轉向、影格期限及馬達 watchdog |
 | 8 | [car/navigation/actuators/drive.py](car/navigation/actuators/drive.py)、[car/tests/](car/tests/) | 馬達／舵機限制與目前的行為測試 |
 
 [car/car.py](car/car.py) 是助教範例，保留作硬體通道參考；正式執行入口是 `car/main.py`。相機診斷與離線工具放在 `car/navigation/camera/tools/`。
 
 ## 接下來直接做
 
-1. Y 字路線選擇已完成。下一步可改善左支線的貼線程度，並在不同起點重複驗證；不要把 7 秒命令因膠帶末端而提前停車誤判為分岔失敗。
+1. 使用者已回報最新版本實車可跑。若要記錄此次效果，保存左右各一次 `--debug-dir` 的逐幀結果、實際終點與停車原因，再與 2026-12-18 較早版本的到站結果對照。`no_candidate` 既可能是膠帶末端，也可能是中途失線，需看現場位置或原始影格。
 2. 接 MQTT 時讓收到的 `left`／`right` 呼叫現有 `follow_line(..., branch=...)` 介面；先明確定義無效訊號、重複訊號與行駛中的新訊號如何處理。
-3. 若更改膠帶、鏡頭或速度，先用不開馬達的 `follow-line --branch ... --duration 2 --debug-dir ...` 檢查，再由人在旁做短時間 `--drive` 實測。每次記錄分岔幀、失線幀、停車原因與實際位置。
+3. 若更改膠帶、鏡頭或速度，先用不開馬達的 `follow-line --branch ... --duration 2 --debug-dir ...` 檢查，再由人在旁做短時間 `--drive` 實測。每次記錄分岔幀、支線 `path_offset`、失線幀、停車原因與實際位置。
 4. RPi 專案：`/home/trashcar/Downloads/IoTfinalProject/car`；虛擬環境：`~/venvs/iotfinalproject-car`。本機程式已由 Codex 直接 SCP 到 RPi 作試跑，但 **Git 同步由使用者自行處理**，Codex 不執行任何 Git 指令。
 
 在 RPi 的指令：
@@ -40,16 +41,16 @@ python main.py follow-line --branch left --duration 2 --debug-dir data/line_debu
 python main.py follow-line --branch right --duration 2 --debug-dir data/line_debug/y_right_dry
 ```
 
-上述命令不啟動馬達。`--drive` 才會移動；跟線 throttle 限於 `0.09`～`0.15`、正式舵機命令偏移限於 ±30°、單次時間上限 10 秒。Y 字模式失線或到達膠帶末端會立即停車。人仍須在旁能立即斷電。
+上述命令不啟動馬達。`--drive` 才會移動；跟線 throttle 參數限於 `0.09`～`0.15`，Y 字轉向時可能自動降速；正式舵機命令偏移限於 ±30°、單次時間上限 10 秒。Y 字模式失線或到達膠帶末端會立即停車。人仍須在旁能立即斷電。
 
 ## 程式與資料入口
 
 ```text
 main.py follow-line
   → navigation/camera/capture.py       取得 Picamera2 影格
-  → navigation/camera/line_detector.py 取得黑線位置與近處可見性
-  → navigation/navigator.py            檢查影格、結束條件
-  → navigation/controller.py           將偏移量換成轉向角度
+  → navigation/camera/line_detector.py 取得黑線、選定支線的擬合路徑與目標 offset
+  → navigation/navigator.py            切換支線、檢查影格及停車條件
+  → navigation/controller.py           以 PID 將目標偏移量換成轉向角度
   → navigation/safety.py               命令逾時時停車
   → navigation/actuators/drive.py      實際控制 M4 與 Servo 7
 ```
@@ -59,7 +60,7 @@ main.py follow-line
 - 離線檢查：`python -m navigation.camera.tools.inspect_line --input data/raw_images`
 - 本機或 RPi 的 Python 測試：從 `car/` 執行 `python -m unittest discover -s tests`
 
-原始照片在 RPi 的 `car/data/raw_images/`，標註圖與逐張 JSONL 在 `car/data/line_debug/`。兩個目錄的產出都被忽略，不會隨 Git 同步到新電腦。若新電腦需要看照片，從 RPi 另行讀取或複製。宿舍網路上 RPi 曾使用 `trashcar@192.168.31.230`；這是 DHCP 位址，換網路或重連後先在 RPi 查目前 IP。SSH/GitHub 私鑰不要放進交接文件或專案打包檔。
+原始照片在 RPi 的 `car/data/raw_images/`，若指定 `--debug-dir` 則標註圖、原始影格與逐張 JSONL 存在該目錄。`car/data/` 被忽略，不會隨 Git 同步；若將 debug 目錄指定在 `car/` 根目錄，交接前需確認不要誤納入版本控制。若新電腦需要看照片，從 RPi 另行讀取或複製。2026-12-19 這台筆電透過 `trashcar@192.168.50.243` 登入 RPi；宿舍網路曾使用 `trashcar@192.168.31.230`。這些位址可能隨網路改變，連不上時先查 RPi 目前 IP。SSH/GitHub 私鑰不要放進交接文件或專案打包檔。
 
 ## 使用者的 Git 與本機資料規則
 
