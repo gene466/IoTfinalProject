@@ -183,6 +183,24 @@ class ReverseTests(unittest.TestCase):
         steps = [RouteStep(i * 100_000_000, 10, 0.15, i == 0, 0, 0) for i in range(5)]
         self.assertAlmostEqual(ReturnPath(steps, 0.18).ends[-1], 0.5)
 
+    def test_extended_approach_brakes_before_forward_alignment(self):
+        steps = [RouteStep(i * 100_000_000, 0, 0.15, i == 6, 0, 0) for i in range(10)]
+        path = ReturnPath(steps, 0.18)
+        self.assertEqual(path.extra, 0.45)
+        self.assertEqual(ReturnPath(steps, 0.18, extra_seconds=0).extra, 0)
+        for x in (95, 150):
+            car = Run([tape()] * 5 + [fork()] * 8 + [fork(110, x, x)] + [fork()] * 4)
+            with patch("navigation.reverse.monotonic", lambda: car.frame / 10), \
+                    patch("navigation.reverse.monotonic_ns", lambda: car.frame * 100_000_000):
+                result = reverse_to_y(car, ReverseDetector(), path, "right", 5,
+                                      drive=car, panel=car, report=lambda _: None)
+            self.assertEqual(result.reason, "returned_to_y")
+            self.assertEqual(car.samples[5]["reverse_phase"], "extend")
+            self.assertTrue(all(s["commanded_throttle"] is None for s in car.samples[9:13]))
+            self.assertEqual(car.commands[-1][0], 0.10)
+            self.assertGreater(car.commands[-1][1] * (x - 122), 0)
+            self.assertTrue(car.stopped)
+
     def test_reverse_releases_turn_before_edge_even_during_recorded_fork(self):
         for branch, side in (("right", 1), ("left", -1)):
             positions = [160, 160, 160, 160, 190, 230, 286, 305]

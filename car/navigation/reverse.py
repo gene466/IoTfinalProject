@@ -46,7 +46,9 @@ def load_route(path: Path, branch: str):
 class ReturnPath:
     """Estimate travel by integrating throttle over time, anchored at the fork."""
 
-    def __init__(self, steps, throttle, time_scale=1.0):
+    def __init__(self, steps, throttle, time_scale=1.0, extra_seconds=0.45):
+        if not 0 <= extra_seconds <= 1:
+            raise ValueError("Invalid extra reverse time")
         if not 0.09 <= throttle <= 0.18 or not 0.5 <= time_scale <= 2:
             raise ValueError("Invalid reverse throttle or time scale")
         if not 3 <= len(steps) <= 600:
@@ -63,6 +65,14 @@ class ReturnPath:
             raise ValueError("Forward run must have passed a visible Y junction")
         self.throttle = throttle
         self.steps = list(reversed(steps[forks[0]:]))
+        # Use only contiguous straight approach history for the extra travel.
+        approach = 0.0
+        for i in reversed(range(forks[0])):
+            s = steps[i]
+            if abs(s.steering) > 10 or abs(s.heading) > 16 or abs(s.offset) > 0.4:
+                break
+            approach += intervals[i] * s.throttle * REVERSE_TO_FORWARD / throttle * time_scale
+        self.extra = min(extra_seconds, approach) if approach >= 0.2 else 0.0
         # Extra time is only for backing away from an aligned terminal
         # stop. A missing line in a bend must not extend blind cornering.
         self.straight_end = len(self.steps) >= 3 and all(
@@ -123,6 +133,8 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
     last_phase = None
     seen_stem = False
     stem_started = None
+    extra_started = brake_started = None
+    target_y = None
     recent = deque(maxlen=120)
     reason = "reverse_timeout"
     try:
@@ -162,6 +174,29 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                 phase = "endpoint"
                 steering = 0.0
                 throttle = -path.throttle
+            elif brake_started is not None:
+                if not visible or d.reason != "reverse_stem":
+                    stop = "stem_lost"
+                elif now - brake_started < 0.35:
+                    phase = "brake"
+                elif now - brake_started > 1.85:
+                    stop = "alignment_timeout"
+                else:
+                    phase = "correct"
+                    tolerance = min(0.15, d.bbox[2] / (frame.image.shape[1] - 1))
+                    if (d.junction_y >= target_y and abs(d.offset) <= tolerance
+                            and abs(d.path_heading_degrees) <= 8):
+                        aligned += 1
+                        if aligned >= 3:
+                            stop = "returned_to_y"
+                    elif d.junction_y >= frame.height * 0.60:
+                        stop = "alignment_limit"
+                    else:
+                        aligned = 0
+                        steering = max(-18, min(18, 30 * d.offset + 0.65 * d.path_heading_degrees))
+                        throttle = 0.10
+            elif extra_started is not None and not visible:
+                stop = "approach_lost"
             elif not visible:
                 if acquired and not seen_stem and edge.recovery in ("partial", "fragment"):
                     # A confirmed same-side stripe is still visible, even if
@@ -187,6 +222,26 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                     # recorded arm while the terminal tape is out of view.
                     phase = "acquire"
                     steering = step.steering
+                    throttle = -path.throttle
+            elif path.extra and (d.reason == "reverse_stem" or step is None or seen_stem):
+                if extra_started is None:
+                    extra_started = now
+                if d.reason == "reverse_stem" and not seen_stem:
+                    seen_stem = True
+                    target_y = min(d.junction_y, frame.height * 0.50)
+                if seen_stem and d.reason != "reverse_stem":
+                    stop = "stem_lost"
+                elif now - extra_started >= path.extra or (seen_stem and d.junction_y <= frame.height * 0.30):
+                    if seen_stem:
+                        phase = "brake"
+                        brake_started = now
+                    else:
+                        stop = "route_exhausted"
+                elif d.reason not in ("line", "y_junction", "reverse_stem") or edge.strength:
+                    stop = "approach_lost"
+                else:
+                    phase = "extend"
+                    steering = max(-10, min(10, _feedback(d.offset, d.path_heading_degrees))) if seen_stem else 0.0
                     throttle = -path.throttle
             elif d.reason == "reverse_stem":
                 phase = "align"
