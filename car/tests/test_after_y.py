@@ -170,21 +170,47 @@ class AfterYTests(unittest.TestCase):
         for side in (-1, 1):
             x = 122 + side * 90
             car = Run([fork(100, x, 122), tape()])
-            self.assertEqual(simulate(car, enter_left_branch, throttle=0.15).reason, "junction_lost")
+            self.assertEqual(simulate(car, enter_left_branch, 0.19, throttle=0.15).reason,
+                             "branch_timeout")
             self.assertEqual(car.samples[0]["fork_phase"], "rejoin")
             self.assertEqual(car.commands[0][0], 0.15)
             self.assertGreater(side * car.commands[0][1], 18)
 
-    def test_start_requires_a_fresh_y_and_rejoin_cannot_follow_a_random_line(self):
-        for action in (enter_left_branch, enter_right_branch, reverse_to_start):
-            for car, reason in [(Run([fork()], age=0.3), "stale_frame"),
-                                (Run([tape()]), "junction_lost")]:
-                self.assertEqual(simulate(car, action).reason, reason)
-                self.assertFalse(car.commands)
+    def test_rejoin_drives_visible_stem_until_fork_is_recognized_again(self):
+        clipped_fork = trident(38, 104)
+        self.assertEqual(LineDetector().detect(clipped_fork, "right").reason, "line")
+        for seed in (None, trident(230)):
+            for action, side in ((enter_left_branch, -1), (enter_right_branch, 1)):
+                car = Run([clipped_fork] * 7 + [trident(165), trident(220)]
+                          + [tape()] * 4 + [tape(180)])
+                self.assertEqual(simulate(car, action, junction_image=seed).reason, "short_line")
+                for i in range(7):
+                    self.assertEqual(car.samples[i]["detection"].reason, "line")
+                    self.assertEqual(car.samples[i]["fork_phase"], "rejoin")
+                    self.assertGreater(car.commands[i][0], 0)
+                    self.assertLess(car.commands[i][1], 0)
+                self.assertEqual(car.samples[7]["fork_phase"], "turn")
+                self.assertGreater(side * car.commands[7][1], 0)
                 self.assertTrue(car.stopped)
-        car = Run([distant(215), tape()])
+
+    def test_rejoin_stops_when_tape_remains_lost(self):
+        blank = np.full_like(tape(), 225)
+        car = Run([tape()] + [blank] * 8)
         self.assertEqual(simulate(car, enter_left_branch).reason, "junction_lost")
-        self.assertEqual(len(car.commands), 1)
+        self.assertGreater(len(car.commands), 1)
+        self.assertLess(len(car.commands), 9)
+        self.assertTrue(car.stopped)
+
+    def test_stale_frames_stop_and_home_requires_a_fresh_fork(self):
+        for action in (enter_left_branch, enter_center_branch, enter_right_branch, reverse_to_start):
+            car = Run([fork()], age=0.3)
+            self.assertEqual(simulate(car, action).reason, "stale_frame")
+            self.assertFalse(car.commands)
+            self.assertTrue(car.stopped)
+        car = Run([tape()])
+        self.assertEqual(simulate(car, reverse_to_start).reason, "junction_lost")
+        self.assertFalse(car.commands)
+        self.assertTrue(car.stopped)
         car = Run([distant(52)] * 4)
         self.assertEqual(simulate(car, enter_right_branch, 0.35).reason, "branch_timeout")
         self.assertTrue(car.stopped)
