@@ -84,6 +84,40 @@ class AfterYTests(unittest.TestCase):
             self.assertEqual(car.commands[2:7], [(0.15, side * 30)] * 5)
             self.assertTrue(car.stopped)
 
+    def test_retry_follows_slanted_arm_through_offset_and_countersteering(self):
+        for action, side in ((enter_left_branch, -1), (enter_right_branch, 1)):
+            x = 122 + side * 58
+            arm = tape(center=x, end=x + side * 240)
+            other = 260 if side < 0 else 10
+            arm[:, other:other + 20] = 20
+            shifted = 122 - side * 60
+            car = Run([distant(122)] * 2 + [np.full_like(arm, 225), arm,
+                       tape(center=122 - side * 18, end=122 + side * 120),
+                       tape(center=shifted, end=shifted)] + [tape()] * 3 + [tape(180)])
+            self.assertEqual(simulate(car, action).reason, "short_line")
+            self.assertEqual(car.samples[3]["detection"].reason, "selected_branch")
+            self.assertEqual([s["fork_phase"] for s in car.samples[2:9]],
+                             ["seek_arm", "track_arm", "track_arm", "recenter",
+                              "verify", "verify", "aligned"])
+            self.assertLess(side * car.commands[5][1], 0)
+
+    def test_opposite_stripe_after_selected_arm_does_not_steal_turn(self):
+        for action, side in ((enter_left_branch, -1), (enter_right_branch, 1)):
+            x = 122 + side * 40
+            arm = tape(center=x, end=x + side * 240)
+            other = 260 if side < 0 else 10
+            arm[:, other:other + 20] = 20
+            opposite = tape(center=122 - side * 95, end=122 - side * 95)
+            start = [fork(220), arm, opposite]
+            car = Run(start + [arm] + [tape()] * 3 + [tape(180)])
+            self.assertEqual(simulate(car, action).reason, "short_line")
+            self.assertEqual(car.samples[2]["fork_phase"], "seek_arm")
+            self.assertEqual(car.commands[2], (0.10, side * 30))
+            self.assertEqual(car.samples[3]["fork_phase"], "track_arm")
+            car = Run(start + [opposite] * 5)
+            self.assertEqual(simulate(car, action).reason, "committed_turn_line_lost")
+            self.assertTrue(car.stopped)
+
     def test_near_stem_guides_rejoin_even_with_centred_merge(self):
         for side in (-1, 1):
             x = 122 + side * 90
