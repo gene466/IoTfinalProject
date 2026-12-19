@@ -42,9 +42,10 @@ python main.py reverse-to-y --branch right --route data/panel/20261219-185307-82
 | --- | --- |
 | returned_to_y | 已停車，影像連續三幀符合對正條件 |
 | acquisition_timeout | 起步仍看不到黑線，已達 0.5 秒或去程紀錄進入分岔 |
+| edge_lost | 出框修正逾時或無法安全延續回放 |
 | route_exhausted | 去程紀錄已用完，未確認主幹 |
 | no_candidate / line_exits_side / ambiguous | 看不到可靠的近端黑線 |
 | stem_lost / alignment_timeout | 主幹消失或 1.5 秒內無法對正 |
 | stale_frame / reverse_timeout | 影格過期或回程超時 |
 
-只有 `returned_to_y` 算回程成功。尋線只允許在起步時進行，確認有線後再失線就會停車。影格過期、超時、相機異常和馬達 watchdog 仍會中止驅動。0.5 秒為判定門檻，實際停止時間受取像週期與馬達慣性影響。
+只有 `returned_to_y` 算回程成功。起步尋線時限不會重啟。行駛途中若先看見黑線逼近同一側再出框，且回放尚未進入岔路，會切換成 `edge_replay`，按去程軌跡行駛並逐幀減半上一個視覺修正量。從最後一次可靠近端影格算起，完全看不到線最多 0.22 秒，仍有同側線段最多 0.40 秒。一般失線或已在主幹對正時失線仍會停車。影格過期、超時、相機異常和馬達 watchdog 仍會中止驅動。0.5 秒為判定門檻，實際停止時間受取像週期與馬達慣性影響。

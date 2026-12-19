@@ -13,6 +13,7 @@ import numpy as np
 
 from navigation.actuators.drive import STEERING_LIMIT_DEGREES
 from navigation.camera.line_detector import LineDetector, DetectorConfig, _dark_runs
+from navigation.edge import EdgeTracker
 from navigation.navigator import FollowResult, MAX_FRAME_AGE_SECONDS, RouteStep, _write_debug_frames
 
 
@@ -37,7 +38,8 @@ def load_route(path: Path, branch: str):
             d = row["detection"]
             steps.append(RouteStep(row["received_ns"], row["steering_degrees"],
                                    row["commanded_throttle"], d["reason"] == "y_junction",
-                                   d["offset"], d["path_heading_degrees"]))
+                                   row.get("route_offset", d["offset"]),
+                                   row.get("route_heading", d["path_heading_degrees"])))
     return steps
 
 
@@ -136,11 +138,13 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                  debug_dir=None, report=print):
     """Stop on a confirmed aligned stem, loss of vision, or a bounded timeout."""
     started = monotonic()
+    edges = EdgeTracker()
     first_motion = None
     frames = aligned = 0
     visible_frames = 0
     acquired = False
     last_phase = None
+    last_correction = 0.0
     seen_stem = False
     stem_started = None
     recent = deque(maxlen=120)
@@ -150,6 +154,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             frame = camera.capture_frame()
             frames += 1
             d = detector.detect(frame.image, branch)
+            edge = edges.observe(d, frame.image, frame.received_at_ns)
             now = monotonic()
             age = (monotonic_ns() - frame.received_at_ns) / 1e9
             elapsed = 0 if first_motion is None else now - first_motion
@@ -168,7 +173,16 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             elif now - started >= duration:
                 stop = "reverse_timeout"
             elif not visible:
-                if acquired or d.reason != "no_candidate":
+                if (acquired and not seen_stem and edge.recovery
+                        and step is not None and not step.junction):
+                    phase = "edge_replay"
+                    # Fade the last visual adjustment into the recorded path.
+                    correction = last_correction * 0.5
+                    steering = step.steering + correction
+                    throttle = -path.throttle
+                elif edges.recovering:
+                    stop = "edge_lost"
+                elif acquired or d.reason != "no_candidate":
                     stop = d.reason
                 elif step is None:
                     stop = "route_exhausted"
@@ -207,8 +221,10 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                 if (visible_frames >= 2 and d.reason == "line" and not step.junction
                         and d.bbox[3] >= frame.height * 0.35):
                     phase = "assist"
-                    error = _feedback(d.offset - step.offset,
-                                      d.path_heading_degrees - step.heading)
+                    # A drifting outbound path is a poor reference at the
+                    # boundary. Shift lateral feedback toward the tape centre.
+                    reference = (1 - edge.strength) * step.offset
+                    error = _feedback(d.offset - reference, d.path_heading_degrees - step.heading)
                     correction = max(-10.0, min(10.0, error))
                     steering += correction
                 throttle = -path.throttle
@@ -227,6 +243,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                           age_seconds=age, steering_degrees=steering,
                           commanded_throttle=throttle, virtual_line_offset=d.offset,
                           reverse=True, aligned_frames=aligned, reverse_phase=phase,
+                          edge_strength=edge.strength, edge_recovery=edge.recovery,
                           replay_steering=step.steering if step else None,
                           correction_degrees=correction)
             if panel is not None:
@@ -236,6 +253,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             if phase != last_phase or frames % 5 == 0 or stop:
                 report(f"reverse {frame.frame_id}: {d.reason}, phase={phase}, steering={steering}, "
                        f"throttle={throttle}, aligned={aligned}")
+            last_correction = correction
             last_phase = phase
             if stop:
                 reason = stop

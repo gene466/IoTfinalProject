@@ -8,6 +8,7 @@ from pathlib import Path
 from time import monotonic, monotonic_ns
 
 from navigation.actuators.drive import STEERING_LIMIT_DEGREES
+from navigation.edge import Edge, EdgeTracker
 
 MAX_FRAME_AGE_SECONDS = 0.25
 CORNER_STEERING_DEGREES = 30.0
@@ -57,13 +58,14 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 corner_line_loss_seconds: float = CORNER_LINE_LOSS_SECONDS,
                 branch: str | None = None, panel=None, left_turn_scale: float = 1.15,
                 route=None) -> FollowResult:
-    """Steer while the near black line is visible; stop on any failed frame."""
+    """Follow tape with bounded edge recovery on a requested branch."""
     started = monotonic()
     frames = 0
     corner_direction = 0
     corner_started = 0.0
     corner_last_visible = 0.0
     reacquired_frames = 0
+    edges = EdgeTracker()
     branch_seen = False
     branch_complete = False
     aligned_frames = 0
@@ -80,6 +82,8 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 detection = detector.detect(frame.image, branch=branch)
             else:
                 detection = detector.detect(frame.image)
+            edge = (edges.observe(detection, frame.image, frame.received_at_ns)
+                    if branch is not None else Edge())
             age = (monotonic_ns() - frame.received_at_ns) / 1e9
             sample = None
             if recent is not None or panel is not None:
@@ -131,11 +135,20 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
             if corner_direction != 0:
                 steering = corner_direction * CORNER_STEERING_DEGREES
                 commanded_throttle = throttle
+            elif edge.recovery:
+                # Never change arms or use a derivative across missing frames.
+                aligned_frames = 0
+                controller.reset_error()
+                virtual_line_offset = edge.side * 0.90
+                steering = controller.update(virtual_line_offset, dt=dt, unwind=True,
+                                             tracking=True, edge=1.0)
+                commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
             else:
                 if not detection.found or not detection.near_visible:
-                    report(f"frame {frame.frame_id}: {detection.reason}; stopped")
-                    return FollowResult(detection.reason, frames, monotonic() - started)
-                if branch_seen and detection.reason == "line":
+                    reason = "edge_lost" if edges.recovering else detection.reason
+                    report(f"frame {frame.frame_id}: {reason}; stopped")
+                    return FollowResult(reason, frames, monotonic() - started)
+                if branch_seen and (detection.reason == "line" or edges.recovering):
                     center_x = getattr(detection, "center_x", None)
                     if (last_branch_x is None or center_x is None
                             or abs(center_x - last_branch_x) > frame.image.shape[1] * 0.25):
@@ -144,7 +157,8 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                                             monotonic() - started)
                     # For a return run leave a visible segment for the front
                     # camera instead of driving until all evidence disappears.
-                    if (route is not None and settling and detection.bbox[3] <= frame.height * 0.35
+                    if (route is not None and settling and detection.reason == "line"
+                            and detection.bbox[3] <= frame.height * 0.35
                             and abs(detection.offset) < 0.35
                             and abs(detection.path_heading_degrees) <= 15):
                         return FollowResult("short_line", frames, monotonic() - started)
@@ -181,8 +195,17 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                         and detection.reason in ("y_junction", "selected_branch")):
                     virtual_line_offset = _left_entry_offset(
                         detection, virtual_line_offset, left_turn_scale)
+                # Do not amplify the turn when the far tape is already
+                # heading back toward the reference.
+                outward = (edge.side * virtual_line_offset > 0
+                           and edge.side * (virtual_line_offset - detection.offset) >= -0.04)
+                risk = edge.strength if outward else 0.0
+                if risk:
+                    target = edge.side * 0.90
+                    if edge.side * (target - virtual_line_offset) > 0:
+                        virtual_line_offset += risk * 0.6 * (target - virtual_line_offset)
                 steering = controller.update(virtual_line_offset, dt=dt, unwind=exiting,
-                                             tracking=settling)
+                                             tracking=settling, edge=risk)
                 if aligned_frames >= 3:
                     branch_complete = True
                     aligned_frames = 0
@@ -199,13 +222,18 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     last_branch_x = getattr(detection, "center_x", None)
                 commanded_throttle = throttle
                 # A zero crossing during oscillation is not a stable straight.
-                if settling:
+                if settling or edge.strength > 0:
                     commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
                 elif branch_seen:
                     turn_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
                     turn_fraction = min(1.0, abs(steering) / 20.0)
                     commanded_throttle -= (throttle - turn_throttle) * turn_fraction
             if sample is not None:
+                sample["edge_recovery"] = edge.recovery
+                sample["edge_strength"] = edge.strength
+                if edge.recovery:
+                    sample["route_offset"] = edge.offset
+                    sample["route_heading"] = edge.heading
                 sample["branch"] = branch
                 sample["exit_tracking"] = settling
                 sample["steering_degrees"] = steering
@@ -217,12 +245,13 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
             if route is not None:
                 route.append(RouteStep(
                     frame.received_at_ns, steering, commanded_throttle,
-                    detection.reason == "y_junction", detection.offset,
-                    detection.path_heading_degrees))
+                    detection.reason == "y_junction",
+                    edge.offset if edge.recovery else detection.offset,
+                    edge.heading if edge.recovery else detection.path_heading_degrees))
             if panel is not None:
                 panel.submit(frame.received_at_ns, sample)
                 sample = None
-            if frames == 1 or frames % 5 == 0:
+            if frames == 1 or frames % 5 == 0 or edge.recovery:
                 offset_text = "none" if detection.offset is None else f"{detection.offset:+.2f}"
                 branch_text = "" if branch is None else f", branch={branch}"
                 path_text = ""
@@ -236,7 +265,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 report(f"frame {frame.frame_id}: offset={offset_text}, "
                        f"steering={steering:+.1f} deg, throttle={commanded_throttle:.2f}, "
                        f"corner={corner_direction}, exit_tracking={settling}"
-                       f"{branch_text}{path_text}, reason={detection.reason}")
+                       f"{branch_text}{path_text}, recovery={edge.recovery or 'none'}, reason={detection.reason}")
         return FollowResult("duration_complete", frames, monotonic() - started)
     finally:
         if drive is not None:

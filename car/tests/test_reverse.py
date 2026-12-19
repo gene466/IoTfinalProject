@@ -66,6 +66,77 @@ class Run:
                                 report=lambda _: None)
 
 
+class EdgeRecoveryTests(unittest.TestCase):
+    @staticmethod
+    def approach(side):
+        positions = [80, 42, 18] if side < 0 else [180, 240, 286, 305]
+        return [tape(center=x, end=x) for x in positions]
+
+    @staticmethod
+    def fragment(side, y):
+        image = np.full_like(tape(), 225)
+        cv2.line(image, (160 + side * 83, 0), (160 + side * 165, y), (20, 20, 20), 16)
+        return image
+
+    def forward(self, side, missing):
+        branch = "left" if side < 0 else "right"
+        approach = self.approach(side)
+        car = Run([fork()] + [tape()] * 4 + approach + missing
+                  + approach[::-1] + [tape(), tape(180)])
+        steps = []
+        with patch("navigation.navigator.monotonic", lambda: car.frame / 10), \
+                patch("navigation.navigator.monotonic_ns", lambda: car.frame * 100_000_000):
+            result = follow_line(car, LineDetector(), SteeringController(kp=30, kd=0.6),
+                                 5, 0.15, drive=car, branch=branch, route=steps, panel=car,
+                                 report=lambda _: None)
+        self.assertTrue(car.stopped)
+        return result, car, steps
+
+    def test_both_edges_full_frame_recovery_then_reverse(self):
+        for side in (-1, 1):
+            branch = "left" if side < 0 else "right"
+            missing = [self.fragment(side, y) for y in (205, 180, 160)]
+            result, car, steps = self.forward(side, missing)
+            self.assertEqual(result.reason, "short_line")
+            held = [s for s in car.samples if s.get("edge_recovery")]
+            self.assertEqual([s["edge_recovery"] for s in held],
+                             ["partial", "partial", "fragment"])
+            for s in held:
+                self.assertGreater(s["steering_degrees"] * side, 0)
+                self.assertLessEqual(s["commanded_throttle"], 0.10)
+            reverse = Run(self.approach(side) + [np.full_like(tape(), 225)] * 2
+                          + self.approach(side)[::-1] + [fork()] * 3)
+            with patch("navigation.reverse.monotonic", lambda: reverse.frame / 10), \
+                    patch("navigation.reverse.monotonic_ns", lambda: reverse.frame * 100_000_000):
+                back = reverse_to_y(reverse, ReverseDetector(), ReturnPath(steps, 0.1),
+                                    branch, 5, drive=reverse, panel=reverse, report=lambda _: None)
+            self.assertEqual(back.reason, "returned_to_y")
+            self.assertEqual(sum(s["reverse_phase"] == "edge_replay"
+                                 for s in reverse.samples), 2)
+            self.assertTrue(reverse.stopped)
+
+    def test_blank_and_fragment_have_separate_limits(self):
+        blank = np.full_like(tape(), 225)
+        for side in (-1, 1):
+            self.assertEqual(self.forward(side, [blank] * 2)[0].reason, "short_line")
+            for image, limit in ((blank, 2), (self.fragment(side, 160), 4)):
+                result, car, steps = self.forward(side, [image] * 6)
+                self.assertEqual(result.reason, "edge_lost")
+                self.assertEqual(sum(bool(s.get("edge_recovery")) for s in car.samples), limit)
+                self.assertEqual(len(steps), len(car.commands))
+            car = Run(self.approach(side) + [blank] * 5)
+            self.assertEqual(car.run("left" if side < 0 else "right").reason, "edge_lost")
+            self.assertTrue(car.stopped)
+
+    def test_opposite_edge_does_not_extend_recovery(self):
+        for side in (-1, 1):
+            result, car, _ = self.forward(side, [self.fragment(-side, 205)])
+            self.assertEqual(result.reason, "line_exits_side")
+            self.assertFalse(car.samples[-1].get("edge_recovery"))
+            result, _, _ = self.forward(side, [self.fragment(-side, 160)])
+            self.assertEqual(result.reason, "no_candidate")
+
+
 class ReverseTests(unittest.TestCase):
     def test_round_trip_keeps_visible_endpoint_and_retraces_recorded_commands(self):
         for branch in ("left", "right"):
