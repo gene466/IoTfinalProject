@@ -1,0 +1,175 @@
+"""Post-reverse actions with a simulated 10 FPS camera and drive."""
+
+from contextlib import nullcontext, redirect_stdout
+from io import StringIO
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+import main
+from test_fork_entry import close_fork
+from test_reverse import Run, fork, tape
+
+from navigation.after_y import enter_left_branch, enter_right_branch, reverse_to_start
+from navigation.camera.line_detector import LineDetector
+from navigation.navigator import FollowResult, RouteStep
+from navigation.reverse import ReturnPath, ReverseDetector
+
+
+def approach():
+    return ReturnPath([RouteStep(i * 100_000_000, 0, 0.10, i in (4, 5), 0, 0)
+                       for i in range(9)], 0.12)
+
+
+def distant(x):
+    image = fork(130, x, x)
+    image[166:] = 225
+    return image
+
+
+def simulate(car, action, duration=5):
+    home = action is reverse_to_start
+    clock = "navigation.after_y" if home else "navigation.navigator"
+    args = (car, approach(), duration) if home else (car, duration)
+    with patch(clock + ".monotonic", lambda: car.frame / 10), \
+            patch(clock + ".monotonic_ns", lambda: car.frame * 100_000_000):
+        return action(*args, drive=car, panel=car, report=lambda _: None)
+
+
+class AfterYTests(unittest.TestCase):
+    def test_distant_fork_stops_reverse_without_changing_normal_approach(self):
+        for x in (52, 215):
+            image = distant(x)
+            self.assertNotEqual(LineDetector().detect(image, "left").reason, "y_junction")
+            d = ReverseDetector().detect(image, "right")
+            self.assertFalse(d.near_visible)
+            self.assertAlmostEqual(d.junction_offset, (x - 122) / 159.5, delta=0.02)
+            car = Run([tape(), image])
+            self.assertEqual(car.run().reason, "returned_to_y")
+            self.assertEqual(len(car.commands), 1)
+            self.assertTrue(car.stopped)
+
+    def test_fork_location_and_requested_branch_are_independent(self):
+        for x in (52, 215):
+            for action, side in ((enter_left_branch, -1), (enter_right_branch, 1)):
+                with self.subTest(x=x, action=action):
+                    car = Run([distant(x), fork(160, x, x), fork(185), fork(220),
+                               tape(), tape(), tape(), tape(180)])
+                    self.assertEqual(simulate(car, action).reason, "short_line")
+                    self.assertTrue(car.stopped)
+                    self.assertEqual(car.samples[0]["fork_phase"], "rejoin")
+                    self.assertGreater(car.commands[0][1] * (x - 122), 0)
+                    self.assertGreater(car.commands[3][1] * side, 0)
+                    self.assertEqual(car.samples[6]["fork_phase"], "aligned")
+                    self.assertTrue(all(0 < t <= 0.10 and abs(s) <= 30 for t, s in car.commands))
+
+    def test_close_shifted_v_uses_the_selected_arm_before_the_join_leaves_view(self):
+        for action, side in ((enter_left_branch, -1), (enter_right_branch, 1)):
+            image = close_fork()[:, ::-1].copy()
+            car = Run([image, np.full_like(image, 225)])
+            simulate(car, action)
+            self.assertEqual(car.samples[0]["fork_phase"], "turn")
+            self.assertGreater(car.commands[0][1] * side, 0)
+            self.assertTrue(car.stopped)
+
+    def test_start_requires_a_fresh_y_and_rejoin_cannot_follow_a_random_line(self):
+        for action in (enter_left_branch, enter_right_branch, reverse_to_start):
+            for car, reason in [(Run([fork()], age=0.3), "stale_frame"),
+                                (Run([tape()]), "junction_lost")]:
+                self.assertEqual(simulate(car, action).reason, reason)
+                self.assertFalse(car.commands)
+                self.assertTrue(car.stopped)
+        car = Run([distant(215), tape()])
+        self.assertEqual(simulate(car, enter_left_branch).reason, "junction_lost")
+        self.assertEqual(len(car.commands), 1)
+        car = Run([distant(52)] * 4)
+        self.assertEqual(simulate(car, enter_right_branch, 0.35).reason, "branch_timeout")
+        self.assertTrue(car.stopped)
+
+    def test_home_uses_stem_then_only_the_outbound_approach_time(self):
+        self.assertAlmostEqual(approach().stem_seconds, 0.4)
+        for x in (52, 215):
+            car = Run([distant(x), fork(220), fork(140), fork(90)] + [tape()] * 7)
+            self.assertEqual(simulate(car, reverse_to_start).reason, "start_estimated")
+            self.assertTrue(car.stopped)
+            self.assertTrue(all(t < 0 and abs(s) <= 30 for t, s in car.commands))
+            self.assertLess(car.commands[0][1] * (x - 122), 0)
+            self.assertIsNone(car.samples[1]["detection"].path_heading_degrees)
+            self.assertAlmostEqual(car.commands[2][1], 0, delta=0.1)
+            self.assertEqual(car.samples[2]["reverse_phase"], "align_stem")
+            self.assertAlmostEqual(car.samples[-1]["stem_elapsed"], 0.4)
+            self.assertIsNone(car.samples[-1]["commanded_throttle"])
+
+    def test_home_stops_on_missing_or_discontinuous_stem_and_timeout(self):
+        blank = np.full_like(tape(), 225)
+        for images, reason in [([fork(), blank], "stem_lost"),
+                               ([fork(220), tape()], "stem_lost"),
+                               ([fork(), tape(center=240, end=240)], "stem_lost"),
+                               ([fork(220)] * 14, "stem_acquisition_timeout")]:
+            car = Run(images)
+            self.assertEqual(simulate(car, reverse_to_start).reason, reason)
+            self.assertTrue(car.stopped)
+        car = Run([fork()] * 4)
+        self.assertEqual(simulate(car, reverse_to_start, 0.35).reason, "reverse_timeout")
+        self.assertTrue(car.stopped)
+        car = Run([fork()])
+        with self.assertRaises(StopIteration):
+            simulate(car, reverse_to_start)
+        self.assertTrue(car.stopped)
+
+    def test_no_estimate_without_an_outbound_stem(self):
+        path = ReturnPath([RouteStep(i * 100_000_000, 0, 0.1, i == 0, 0, 0)
+                           for i in range(5)], 0.12)
+        car = Run([])
+        self.assertEqual(reverse_to_start(car, path, 5, drive=car).reason, "missing_stem_route")
+        self.assertFalse(car.commands)
+        self.assertTrue(car.stopped)
+
+    def test_cli_dispatch_only_after_returned_to_y(self):
+        for action, status, called in [("right", "returned_to_y", True),
+                                       ("home", "reverse_timeout", False),
+                                       (None, "returned_to_y", False)]:
+            args = ["main.py", "reverse-to-y", "--branch", "left", "--route", "recording"]
+            if action:
+                args.extend(["--after-y", action])
+            with patch("sys.argv", args), patch("navigation.reverse.load_route"), \
+                    patch("navigation.reverse.ReturnPath", return_value=approach()), \
+                    patch("navigation.camera.capture.CameraCapture", return_value=nullcontext()), \
+                    patch("navigation.reverse.reverse_to_y") as reverse, \
+                    patch("main.run_after_y") as run, patch("builtins.print"):
+                reverse.return_value = FollowResult(status, 1, 0.1)
+                run.return_value = FollowResult("short_line", 1, 0.1)
+                self.assertEqual(main.main(), 0 if status == "returned_to_y" else 1)
+                self.assertEqual(run.called, called)
+
+    def test_full_command_from_stem_to_left_and_back_then_each_action(self):
+        for action, ending, reason in (
+                ("left", [fork(160), fork(220)] + [tape()] * 4 + [tape(180)], "short_line"),
+                ("right", [fork(160), fork(220)] + [tape()] * 4 + [tape(180)], "short_line"),
+                ("home", [fork(160), fork(80)] + [tape()] * 9, "start_estimated")):
+            images = ([tape()] * 4 + [fork(), fork(220)] + [tape()] * 4
+                      + [tape(180), tape(), fork(210)] + ending)
+            car = Run(images)
+            args = ["main.py", "follow-line", "--branch", "left", "--return-to-y",
+                    "--duration", "5", "--after-y", action, "--drive"]
+            def now_ns():
+                return car.frame * 100_000_000
+
+            with patch("sys.argv", args), patch("builtins.input", return_value=""), \
+                    patch("navigation.camera.capture.CameraCapture", return_value=nullcontext(car)), \
+                    patch("main.DriveController", return_value=nullcontext(car)), \
+                    patch("navigation.safety.DriveWatchdog", return_value=nullcontext(car)), \
+                    patch("navigation.navigator.monotonic_ns", now_ns), \
+                    patch("navigation.reverse.monotonic_ns", now_ns), \
+                    patch("navigation.after_y.monotonic_ns", now_ns), redirect_stdout(StringIO()) as log:
+                self.assertEqual(main.main(), 0)
+                self.assertIn(reason, log.getvalue())
+                self.assertTrue(car.stopped)
+                self.assertLess(car.commands[10][0], 0)
+                throttle, steering = car.commands[11]
+                if action == "home":
+                    self.assertLess(throttle, 0)
+                else:
+                    self.assertGreater(throttle, 0)
+                    self.assertGreater(steering * (-1 if action == "left" else 1), 0)

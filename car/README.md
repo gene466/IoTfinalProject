@@ -6,7 +6,7 @@
 
 ## 倒車回 Y 字路口
 
-在循線指令加入 `--return-to-y` 可於去程停止後倒車，前鏡頭看到 Y 字分叉就停車。也可用 `reverse-to-y` 讀取之前的面板紀錄。請先閱讀 [倒車操作、負油門測試與限制](docs/reverse_to_y.md)。
+在循線指令加入 `--return-to-y` 可於去程停止後倒車，前鏡頭看到 Y 字分叉就停車。也可用 `reverse-to-y` 讀取之前的面板紀錄。兩種指令都可以加上 `--after-y left`、`--after-y right` 或 `--after-y home`，在路口停車後選擇前進左岔、前進右岔或沿主幹倒回估計起點。請先閱讀 [倒車操作、後續動作與限制](docs/reverse_to_y.md)。
 
 ## 即時監看與錄影
 
@@ -35,6 +35,8 @@ car/
 │   │   └── tools/              取像檢查、資料集採集與離線檢查
 │   ├── controller.py           黑線偏移量轉成舵機角度
 │   ├── navigator.py            即時取像與短時間跟線流程
+│   ├── reverse.py              去程紀錄與倒車回 Y
+│   ├── after_y.py              從 Y 進入左右支線或倒回起點
 │   ├── safety.py               控制迴圈停頓時停止馬達
 │   └── actuators/               已實作的馬達與轉向舵機控制
 │       └── drive.py

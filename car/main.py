@@ -9,6 +9,21 @@ from time import sleep
 from navigation.actuators import DriveController
 
 
+def run_after_y(args, camera, path, drive, panel):
+    from navigation.after_y import enter_left_branch, enter_right_branch, reverse_to_start
+
+    if drive is not None:
+        input(f"Stopped at Y. Check clearance for {args.after_y}. "
+              "Press Enter to continue or Ctrl+C to cancel: ")
+    options = dict(drive=drive, panel=panel,
+                   debug_dir=args.debug_dir / "after_y" if args.debug_dir else None)
+    if args.after_y == "home":
+        return reverse_to_start(camera, path, args.duration, **options)
+    enter = enter_left_branch if args.after_y == "left" else enter_right_branch
+    return enter(camera, args.duration, throttle=args.throttle, kp=args.kp,
+                 left_turn_scale=args.left_turn_scale, **options)
+
+
 def follow_line_command(args) -> int:
     # Keep camera and OpenCV imports out of drive-check.
     from navigation.camera.capture import CameraCapture
@@ -49,6 +64,7 @@ def follow_line_command(args) -> int:
                                      debug_dir=args.debug_dir, route=route,
                                      corner_line_loss_seconds=args.corner_line_loss_seconds,
                                      branch=args.branch, left_turn_scale=args.left_turn_scale)
+            success = ("duration_complete",)
             returning = reverse_only
             if not reverse_only and args.return_to_y:
                 print(f"Forward stopped: {result.reason}")
@@ -56,6 +72,7 @@ def follow_line_command(args) -> int:
                     path = ReturnPath(route, args.reverse_throttle, args.reverse_time_scale)
                     returning = True
             if returning:
+                success = ("returned_to_y",)
                 if args.drive:
                     limit = args.reverse_acquire_seconds if path.straight_end else min(0.5, args.reverse_acquire_seconds)
                     print(f"Reverse startup: straight_end={path.straight_end}, search limit={limit:.2f}s")
@@ -66,13 +83,17 @@ def follow_line_command(args) -> int:
                                       args.duration, drive=guarded_drive, panel=panel,
                                       acquire_seconds=args.reverse_acquire_seconds,
                                       debug_dir=args.debug_dir / "reverse" if args.debug_dir else None)
+                if result.reason == "returned_to_y" and args.after_y:
+                    result = run_after_y(args, camera, path, guarded_drive, panel)
+                    success = ("start_estimated",) if args.after_y == "home" else (
+                        "duration_complete", "short_line")
         if panel:
             print(f"Stopped: {result.reason}")
             panel.finish(result.reason)
             input("Review frames in the panel. Press Enter to close: ")
     print(f"{args.command} ended: {result.reason}; {result.frames} frames, "
           f"{result.elapsed_seconds:.2f} s")
-    return 0 if result.reason == ("returned_to_y" if returning else "duration_complete") else 1
+    return 0 if result.reason in success else 1
 
 
 def main() -> int:
@@ -87,6 +108,14 @@ def main() -> int:
     drive_check.add_argument("--duration", type=float, default=1.0, help="seconds, at most 5")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--drive", action="store_true", help="enable motor and steering")
+    common.add_argument("--after-y", choices=("left", "right", "home"),
+                        help="after returning to the Y, enter an arm or reverse along the stem")
+    common.add_argument("--left-turn-scale", type=float, default=1.15,
+                        help="left fork entry multiplier only (0.8 to 1.5, default 1.15)")
+    common.add_argument("--throttle", type=float, default=0.10,
+                        help="forward throttle when --drive is set, 0.09 to 0.15")
+    common.add_argument("--kp", type=float, default=18.0,
+                        help="steering degrees per unit line offset")
     common.add_argument("--reverse-throttle", type=float, default=0.2,
                         help="reverse magnitude, 0.09 to 0.2 (default 0.2)")
     common.add_argument("--reverse-acquire-seconds", type=float, default=1.25,
@@ -110,13 +139,7 @@ def main() -> int:
                         help="select a branch when the camera sees a Y junction")
     follow.add_argument("--return-to-y", action="store_true",
                         help="keep the forward trace and offer a reverse run after stopping")
-    follow.add_argument("--left-turn-scale", type=float, default=1.15,
-                        help="left fork entry multiplier only (0.8 to 1.5, default 1.15)")
     follow.add_argument("--duration", type=float, default=3.0, help="seconds, at most 10")
-    follow.add_argument("--throttle", type=float, default=0.10,
-                        help="forward throttle when --drive is set, 0.09 to 0.15")
-    follow.add_argument("--kp", type=float, default=18.0,
-                        help="steering degrees per unit line offset")
     follow.add_argument("--corner-line-loss-seconds", type=float, default=0.5,
                         help="stop after this many seconds without a near line during a corner (0.5 to 3)")
     args = parser.parse_args()
@@ -160,15 +183,17 @@ def main() -> int:
             parser.error("--reverse-time-scale must be between 0.5 and 2")
         if args.command == "follow-line" and args.return_to_y and not args.branch:
             parser.error("--return-to-y requires --branch")
-        if args.command == "follow-line" and not 0.8 <= args.left_turn_scale <= 1.5:
+        if args.command == "follow-line" and args.after_y and not args.return_to_y:
+            parser.error("--after-y requires --return-to-y with follow-line")
+        if not 0.8 <= args.left_turn_scale <= 1.5:
             parser.error("--left-turn-scale must be between 0.8 and 1.5")
         if args.panel and not 1 <= args.panel_port <= 65535:
             parser.error("--panel-port must be between 1 and 65535")
         if not isfinite(args.duration) or not 0 < args.duration <= 10:
             parser.error("--duration must be greater than 0 and at most 10 seconds")
-        if args.command == "follow-line" and not 0.09 <= args.throttle <= 0.15:
+        if not 0.09 <= args.throttle <= 0.15:
             parser.error("--throttle must be between 0.09 and 0.15")
-        if args.command == "follow-line" and not 0 < args.kp <= 60:
+        if not 0 < args.kp <= 60:
             parser.error("--kp must be greater than 0 and at most 60")
         if args.command == "follow-line" and not 0.5 <= args.corner_line_loss_seconds <= 3:
             parser.error("--corner-line-loss-seconds must be between 0.5 and 3")

@@ -17,10 +17,12 @@ CORNER_LINE_LOSS_SECONDS = 0.5
 CORNER_MIN_TURN_SECONDS = 1.5
 BRANCH_THROTTLE_LIMIT = 0.10
 ALIGNMENT_DEGREES = 10.0
+REJOIN_OFFSET = 0.22
 
 
 class ForkPhase(Enum):
     APPROACH = "approach"
+    REJOIN = "rejoin"
     TURN = "turn"
     SETTLE = "settle"
     ALIGNED = "aligned"
@@ -68,8 +70,10 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 drive=None, report=print, debug_dir: Path | None = None,
                 corner_line_loss_seconds: float = CORNER_LINE_LOSS_SECONDS,
                 branch: str | None = None, panel=None, left_turn_scale: float = 1.15,
-                route=None) -> FollowResult:
+                route=None, from_y: bool = False) -> FollowResult:
     """Follow tape with bounded edge recovery on a requested branch."""
+    if from_y and branch not in ("left", "right"):
+        raise ValueError("Starting from a Y requires a branch")
     started = monotonic()
     frames = 0
     corner_direction = 0
@@ -77,12 +81,19 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
     corner_last_visible = 0.0
     reacquired_frames = 0
     edges = EdgeTracker()
-    phase = ForkPhase.APPROACH
+    phase = ForkPhase.REJOIN if from_y else ForkPhase.APPROACH
     aligned_frames = 0
     last_branch_x = None
     last_frame_ns = None
     recent = deque(maxlen=120) if debug_dir is not None else None
     sample = None
+
+    def duration_result():
+        reason = "duration_complete"
+        if from_y and not phase.low_gain:
+            reason = "branch_timeout"
+        return FollowResult(reason, frames, monotonic() - started)
+
     try:
         while monotonic() - started < duration:
             frame = camera.capture_frame()
@@ -100,14 +111,27 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 sample = {"frame_id": frame.frame_id, "image": frame.image,
                           "detection": detection, "age_seconds": age,
                           "steering_degrees": None}
+                if from_y:
+                    sample.update(after_y=branch, branch=branch, fork_phase=phase.value)
                 if recent is not None:
                     recent.append(sample)
             if age < 0 or age > MAX_FRAME_AGE_SECONDS:
                 report(f"frame {frame.frame_id}: stale ({age:.3f} s); stopped")
                 return FollowResult("stale_frame", frames, monotonic() - started)
             if monotonic() - started >= duration:
-                return FollowResult("duration_complete", frames, monotonic() - started)
-            if branch is not None and detection.reason == "y_junction":
+                return duration_result()
+            if phase is ForkPhase.REJOIN:
+                # The car may be entirely beside the tape. Aim at the merge
+                # first, even when the requested arm points the other way.
+                if not detection.found or detection.reason != "y_junction":
+                    return FollowResult("junction_lost", frames, monotonic() - started)
+                # A close V can leave the frame before it centres. Use the
+                # selected arm's absolute target while it is still visible.
+                close = detection.junction_y >= 0.75 * frame.image.shape[0]
+                if detection.near_visible and (close or abs(detection.junction_offset) <= REJOIN_OFFSET):
+                    phase = ForkPhase.TURN
+                    controller.reset_error()
+            elif branch is not None and detection.reason == "y_junction":
                 if phase is not ForkPhase.TURN:
                     controller.reset_error()
                 phase = ForkPhase.TURN
@@ -143,7 +167,11 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                 else:
                     reacquired_frames = 0
 
-            if corner_direction != 0:
+            if phase is ForkPhase.REJOIN:
+                virtual_line_offset = detection.junction_offset
+                steering = controller.update(virtual_line_offset, dt=dt)
+                commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
+            elif corner_direction != 0:
                 steering = corner_direction * CORNER_STEERING_DEGREES
                 commanded_throttle = throttle
             elif edge.recovery:
@@ -168,7 +196,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                                             monotonic() - started)
                     # For a return run leave a visible segment for the front
                     # camera instead of driving until all evidence disappears.
-                    if (route is not None and phase.low_gain and detection.reason == "line"
+                    if ((route is not None or from_y) and phase.low_gain and detection.reason == "line"
                             and detection.bbox[3] <= frame.height * 0.46
                             and abs(detection.offset) < 0.35
                             and abs(detection.path_heading_degrees) <= 15):
@@ -199,7 +227,9 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     # turned past it. A later swing must not restore turn gain.
                     if single and heading is not None and side * heading <= ALIGNMENT_DEGREES:
                         phase = ForkPhase.SETTLE
-                if (branch == "left" and phase is ForkPhase.TURN
+                displaced_fork = (from_y and detection.reason == "y_junction"
+                                  and abs(detection.junction_offset) > REJOIN_OFFSET)
+                if (branch == "left" and phase is ForkPhase.TURN and not displaced_fork
                         and detection.branch_heading_offset is not None):
                     virtual_line_offset = _left_entry_offset(
                         detection, virtual_line_offset, left_turn_scale)
@@ -275,7 +305,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                        f"steering={steering:+.1f} deg, throttle={commanded_throttle:.2f}, "
                        f"corner={corner_direction}, exit_tracking={phase.low_gain}"
                        f"{branch_text}{path_text}, recovery={edge.recovery or 'none'}, reason={detection.reason}")
-        return FollowResult("duration_complete", frames, monotonic() - started)
+        return duration_result()
     finally:
         if drive is not None:
             drive.stop()

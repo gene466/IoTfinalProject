@@ -61,6 +61,12 @@ class ReturnPath:
         if not forks or forks[-1] >= len(steps) - 1:
             raise ValueError("Forward run must have passed a visible Y junction")
         self.throttle = throttle
+        # The branch replay ends at the fork. Keep the approach separately:
+        # each outbound command held until the next frame, including the
+        # interval immediately before the first sighting of the Y.
+        self.stem_throttle = min(throttle, TRACK_THROTTLE)
+        approach = sum(intervals[i] * steps[i].throttle for i in range(forks[0]))
+        self.stem_seconds = approach * REVERSE_TO_FORWARD * time_scale / self.stem_throttle
         self.steps = list(reversed(steps[forks[0]:]))
         self.straight_end = len(self.steps) >= 3 and all(
             not s.junction and abs(s.steering) <= 8 and abs(s.offset) <= 0.40
@@ -81,13 +87,13 @@ class ReverseDetector:
     def __init__(self):
         # Accept a short remainder of tape at the outbound endpoint.
         self.lines = LineDetector(DetectorConfig(roi_top=0.15, min_height_ratio=0.12,
-                                                 bottom_gap_ratio=0.07))
+                                                 bottom_gap_ratio=0.07, allow_distant_fork=True))
 
     def detect(self, image, branch):
         return self.lines.detect(image, branch=branch)
 
 
-def _feedback(offset, heading):
+def reverse_feedback(offset, heading):
     # Backing up reverses yaw response. Correct lateral displacement while
     # damping yaw with the opposite sign to forward heading feedback.
     return 18.0 * offset - 0.85 * heading
@@ -147,7 +153,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                 phase = "endpoint"
                 steering = 0.0
                 throttle = -path.throttle
-            elif visible and d.reason == "y_junction":
+            elif d.found and d.reason == "y_junction":
                 phase = "arrived"
                 stop = "returned_to_y"
             elif not visible:
@@ -181,7 +187,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             else:
                 if step is None:
                     phase = "track"
-                    steering = _feedback(d.offset, d.path_heading_degrees)
+                    steering = reverse_feedback(d.offset, d.path_heading_degrees)
                 else:
                     steering = step.steering
                     if visible_frames >= 2:

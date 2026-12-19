@@ -24,6 +24,7 @@ class DetectorConfig:
     max_side_gap_ratio: float = 0.50
     min_area: int = 25
     ambiguity_ratio: float = 0.75
+    allow_distant_fork: bool = False
 
     def __post_init__(self) -> None:
         for name in (
@@ -63,6 +64,7 @@ class LineDetection:
     single_track: bool = False
     arms: tuple[tuple[float, int, float, int], ...] = ()
     stem_line: tuple[float, int, float, int] | None = None
+    junction_offset: float | None = None
 
 
 class LineDetector:
@@ -92,12 +94,13 @@ class LineDetector:
         threshold = max(1, int(min(otsu_threshold, background * self.config.max_dark_ratio)))
         mask = np.where(gray <= threshold, 255, 0).astype(np.uint8)
         if branch is not None:
-            if branch not in ("left", "right"):
-                raise ValueError("branch must be left or right")
+            if branch not in ("left", "right", "stem"):
+                raise ValueError("branch must be left, right or stem")
             full_mask = gray_full <= threshold
             rows = _tape_rows(full_mask)
             reference = self.config.reference_x_fraction
-            fork = _fork(rows, full_mask, threshold, branch, reference)
+            fork = _fork(rows, full_mask, threshold, branch, reference,
+                         self.config.allow_distant_fork)
             if fork is not None:
                 return fork
             arm = _separate_arm(rows, width, height, threshold, branch, reference)
@@ -235,7 +238,7 @@ def _sample(y, run):
     return y, (a + b - 1) / 2, b - a
 
 
-def _fork(rows, full_mask, threshold, branch, reference):
+def _fork(rows, full_mask, threshold, branch, reference, allow_distant):
     """Find two converging arms and their merge. The stem is optional."""
     height, width = full_mask.shape
     pairs = [(y, runs[0], runs[1]) for y, runs in rows.items()
@@ -249,8 +252,9 @@ def _fork(rows, full_mask, threshold, branch, reference):
               if y > split and len(runs) == 1 and runs[0][1] - runs[0][0] < width * 0.60]
     if (not merged or merged[0][0] - split > height * 0.06
             or abs(merged[0][1] - gap_x) > merged[0][2] / 2
-            or merged[-1][0] < height * 0.93):
+            or merged[-1][0] < height * (0.45 if allow_distant else 0.93)):
         return None
+    near_visible = merged[-1][0] >= height * 0.93
     # A coincident dark patch below two unrelated marks is not a merge.
     # Only look below the last gap so an upper crossbar cannot connect them.
     _, labels = cv2.connectedComponents(full_mask[split:].astype(np.uint8))
@@ -273,7 +277,8 @@ def _fork(rows, full_mask, threshold, branch, reference):
     if convergence <= 0.15:
         return None
     cross_y = (right.intercept - left.intercept) / convergence
-    if not split - 2 <= cross_y <= height + (left.width + right.width) / convergence:
+    bottom = height if near_visible else merged[-1][0]
+    if not split - 2 <= cross_y <= bottom + (left.width + right.width) / convergence:
         return None
 
     # Below the join, only a long, distinct common stripe can establish
@@ -284,20 +289,31 @@ def _fork(rows, full_mask, threshold, branch, reference):
         stem = None
     near_x = float(np.median([row[1] for row in merged[-5:]]))
     near_width = stem.width if stem else merged[-1][2]
-    chosen = left if branch == "left" else right
-    target_y = max(0.0, split - height * 0.4)
-    # Keep the target on the measured arm if the top of that arm is clipped.
-    if chosen.first > height * 0.08:
-        target_y = max(target_y, chosen.first)
-    path = _path_geometry(chosen.first, chosen.x(chosen.first), chosen.last,
-                          chosen.x(chosen.last), target_y, width, height, reference)
+    if branch == "stem":
+        # A close V has a merge but no measurable stem heading yet.
+        chosen = stem
+        target_y = height * 0.5
+    else:
+        chosen = left if branch == "left" else right
+        target_y = max(0.0, split - height * 0.4)
+    path = (None, None, None, None)
+    heading_offset = None
+    if chosen is not None:
+        # Keep the target on the measured segment when its top is clipped.
+        if chosen.first > height * 0.08:
+            target_y = max(target_y, chosen.first)
+        path = _path_geometry(chosen.first, chosen.x(chosen.first), chosen.last,
+                              chosen.x(chosen.last), target_y, width, height, reference)
+        if branch != "stem":
+            heading_offset = (chosen.x(chosen.first) - near_x) / ((width - 1) / 2)
     return LineDetection(
-        True, True, "y_junction", near_x, _line_offset(near_x, width, reference),
-        (round(near_x - near_width / 2), split, round(near_width), height - split),
-        0, threshold, branch_heading_offset=(chosen.x(chosen.first) - near_x) / ((width - 1) / 2),
+        True, near_visible, "y_junction", near_x, _line_offset(near_x, width, reference),
+        (round(near_x - near_width / 2), split, round(near_width), bottom - split),
+        0, threshold, branch_heading_offset=heading_offset,
         junction_y=split, path_line=path[0], path_target=path[1],
         path_heading_degrees=path[2], path_offset=path[3],
         arms=(left.segment, right.segment), stem_line=stem.segment if stem else None,
+        junction_offset=_line_offset(left.x(cross_y), width, reference),
     )
 
 
