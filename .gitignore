@@ -27,6 +27,7 @@ htmlcov/
 /iot_final_project/cloud/*.zip
 
 # Editor, OS and runtime files
+/car/data/panel/
 .idea/
 *.iml
 .vscode/

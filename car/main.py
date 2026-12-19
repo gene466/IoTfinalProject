@@ -1,6 +1,7 @@
 """Entry point for short manual drive checks and camera-guided line following."""
 
 import argparse
+from contextlib import ExitStack, nullcontext
 from math import isfinite
 from pathlib import Path
 from time import sleep
@@ -22,20 +23,30 @@ def follow_line_command(args) -> int:
         kd=args.kp * 0.02 if args.branch else 0.0,
     )
     detector = LineDetector()
-    with CameraCapture() as camera:
-        if args.drive:
-            with DriveController() as drive:
-                with DriveWatchdog(drive) as guarded_drive:
-                    result = follow_line(camera, detector, controller, args.duration,
-                                         args.throttle, drive=guarded_drive,
-                                         debug_dir=args.debug_dir,
-                                         corner_line_loss_seconds=args.corner_line_loss_seconds,
-                                         branch=args.branch)
-        else:
+    monitor = nullcontext()
+    if args.panel:
+        from navigation.panel import Panel
+        monitor = Panel(args.panel_host, args.panel_port)
+    with monitor as panel:
+        if panel:
+            print(f"Panel: http://{args.panel_host}:{args.panel_port}/")
+            input("Open the panel, then press Enter here to start"
+                  + (" WITH MOTOR enabled: " if args.drive else " (camera only): "))
+        with ExitStack() as stack:
+            camera = stack.enter_context(CameraCapture())
+            guarded_drive = None
+            if args.drive:
+                drive = stack.enter_context(DriveController())
+                guarded_drive = stack.enter_context(DriveWatchdog(drive))
             result = follow_line(camera, detector, controller, args.duration,
-                                 args.throttle, debug_dir=args.debug_dir,
+                                 args.throttle, drive=guarded_drive, panel=panel,
+                                 debug_dir=args.debug_dir,
                                  corner_line_loss_seconds=args.corner_line_loss_seconds,
                                  branch=args.branch)
+        if panel:
+            print(f"Stopped: {result.reason}")
+            panel.finish(result.reason)
+            input("Review frames in the panel. Press Enter to close: ")
     print(f"Follow-line ended: {result.reason}; {result.frames} frames, "
           f"{result.elapsed_seconds:.2f} s")
     return 0 if result.reason == "duration_complete" else 1
@@ -61,6 +72,11 @@ def main() -> int:
                         help="forward throttle when --drive is set, 0.09 to 0.15")
     follow.add_argument("--kp", type=float, default=18.0,
                         help="steering degrees per unit line offset")
+    follow.add_argument("--panel", action="store_true",
+                        help="serve live views, record video and wait for terminal Enter")
+    follow.add_argument("--panel-host", default="127.0.0.1",
+                        help="bind address, defaults to loopback")
+    follow.add_argument("--panel-port", type=int, default=8080)
     follow.add_argument("--debug-dir", type=Path,
                         help="save the last 120 annotated frames after the run")
     follow.add_argument("--corner-line-loss-seconds", type=float, default=0.5,
@@ -72,6 +88,8 @@ def main() -> int:
         return 0
 
     if args.command == "follow-line":
+        if args.panel and not 1 <= args.panel_port <= 65535:
+            parser.error("--panel-port must be between 1 and 65535")
         if not isfinite(args.duration) or not 0 < args.duration <= 10:
             parser.error("--duration must be greater than 0 and at most 10 seconds")
         if not isfinite(args.throttle) or not 0.09 <= args.throttle <= 0.15:

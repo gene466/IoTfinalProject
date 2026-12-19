@@ -26,7 +26,7 @@ class FollowResult:
 def follow_line(camera, detector, controller, duration: float, throttle: float,
                 drive=None, report=print, debug_dir: Path | None = None,
                 corner_line_loss_seconds: float = CORNER_LINE_LOSS_SECONDS,
-                branch: str | None = None) -> FollowResult:
+                branch: str | None = None, panel=None) -> FollowResult:
     """Steer while the near black line is visible; stop on any failed frame."""
     started = monotonic()
     frames = 0
@@ -38,6 +38,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
     last_branch_x = None
     last_frame_ns = None
     recent = deque(maxlen=120) if debug_dir is not None else None
+    sample = None
     try:
         while monotonic() - started < duration:
             frame = camera.capture_frame()
@@ -46,11 +47,12 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                          else detector.detect(frame.image))
             age = (monotonic_ns() - frame.received_at_ns) / 1e9
             sample = None
-            if recent is not None:
+            if recent is not None or panel is not None:
                 sample = {"frame_id": frame.frame_id, "image": frame.image,
                           "detection": detection, "age_seconds": age,
                           "steering_degrees": None}
-                recent.append(sample)
+                if recent is not None:
+                    recent.append(sample)
             if age < 0 or age > MAX_FRAME_AGE_SECONDS:
                 report(f"frame {frame.frame_id}: stale ({age:.3f} s); stopped")
                 return FollowResult("stale_frame", frames, monotonic() - started)
@@ -134,6 +136,9 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                                                  if corner_direction == 0 else None)
             if drive is not None:
                 drive.command(commanded_throttle, steering)
+            if panel is not None:
+                panel.submit(frame.received_at_ns, sample)
+                sample = None
             if frames == 1 or frames % 5 == 0:
                 offset_text = "none" if detection.offset is None else f"{detection.offset:+.2f}"
                 branch_text = "" if branch is None else f", branch={branch}"
@@ -151,6 +156,9 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
     finally:
         if drive is not None:
             drive.stop()
+        if panel is not None and sample is not None:
+            # Early returns (including line loss) still need the final image.
+            panel.submit(frame.received_at_ns, sample)
         if recent is not None:
             _write_debug_frames(debug_dir, recent)
 
