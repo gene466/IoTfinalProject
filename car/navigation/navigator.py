@@ -20,6 +20,8 @@ BRANCH_THROTTLE_LIMIT = 0.10
 ALIGNMENT_DEGREES = 10.0
 REJOIN_OFFSET = 0.22
 REJOIN_LOSS_SECONDS = 0.55
+FORK_STALL_SECONDS = 2.0
+ENTRY_LIMIT_SECONDS = 15.0
 COMMITTED_TURN_SECONDS = 1.50
 COMMITTED_BLIND_SECONDS = 0.35
 UNCERTAIN_BRANCH_SECONDS = 0.75
@@ -30,6 +32,18 @@ def approach_offset(fork):
     if fork.stem_line is None:
         return fork.junction_offset
     return 0.65 * fork.offset + 0.35 * fork.junction_offset
+
+
+def _center_approach(fork):
+    """Preview the middle stripe only when it continues the measured stem."""
+    if (fork.stem_line is None or not fork.near_visible or len(fork.arms) != 3
+            or fork.path_offset is None or fork.path_heading_degrees is None):
+        return approach_offset(fork)
+    x1, y1, x2, y2 = fork.stem_line
+    stem_heading = degrees(atan2(x1 - x2, y2 - y1))
+    if abs(stem_heading - fork.path_heading_degrees) > ALIGNMENT_DEGREES:
+        return approach_offset(fork)
+    return 0.75 * fork.junction_offset + 0.25 * fork.path_offset
 
 
 def _stem_reference(fork, height):
@@ -138,6 +152,9 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
     last_fork = None
     last_fork_at = None
     rejoin_line = None
+    entry_pending = from_y
+    progress_at = None
+    best_depth, best_error = -1.0, float("inf")
     rejoin_seen_at = None
     rejoin_offset = 0.0
     seed_close = False
@@ -167,7 +184,7 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
             seed = detector.detect(junction_image, branch=branch, rejoin=True)
             if seed.reason == "y_junction":
                 last_fork, last_fork_at, fork_frames = seed, started, 1
-                rejoin_seen_at, rejoin_offset = started, approach_offset(seed)
+                rejoin_seen_at, rejoin_offset = started, (_center_approach(seed) if center_entry else approach_offset(seed))
                 rejoin_line = _stem_reference(seed, junction_image.shape[0])
                 seed_close = (seed.near_visible and seed.junction_y >= 0.75 * junction_image.shape[0]
                               and seed.path_offset is not None)
@@ -256,12 +273,12 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
                 if fork_visible:
                     last_fork = detection
                     last_fork_at = now
-                    rejoin_seen_at, rejoin_offset = now, approach_offset(detection)
+                    rejoin_seen_at, rejoin_offset = now, (_center_approach(detection) if center_entry else approach_offset(detection))
                     rejoin_line = _stem_reference(detection, frame.image.shape[0])
                     seed_close = False
                     fork_frames += 1
                     centred = (abs(detection.junction_offset) <= REJOIN_OFFSET
-                               and abs(rejoin_offset) <= REJOIN_OFFSET)
+                               and abs(approach_offset(detection)) <= REJOIN_OFFSET)
                     if (detection.near_visible and detection.path_offset is not None
                             and (close_fork or centred or
                                  (center_entry and _center_arm_reachable(detection, frame.image.shape[0])))):
@@ -294,6 +311,25 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
                     controller.reset_error()
                 phase = ForkPhase.TURN
                 aligned_frames = 0
+            # A visible fork refreshes line visibility even on a stationary car.
+            # Bound entry independently of the overall run and camera watchdog.
+            if entry_pending:
+                if phase is ForkPhase.ALIGNED:
+                    entry_pending = False
+                elif now - started >= ENTRY_LIMIT_SECONDS:
+                    return FollowResult("branch_timeout", frames, now - started)
+                elif fork_visible:
+                    depth = (detection.merge_y if detection.merge_y is not None
+                             else detection.junction_y) / frame.image.shape[0]
+                    error = abs(detection.junction_offset)
+                    if depth >= best_depth + 0.04 or error <= best_error - 0.08:
+                        best_depth = max(best_depth, depth)
+                        best_error = min(best_error, error)
+                        progress_at = now
+                    elif now - progress_at >= FORK_STALL_SECONDS:
+                        return FollowResult("junction_stalled", frames, now - started)
+                elif phase is not ForkPhase.REJOIN:
+                    best_depth, best_error = -1.0, float("inf")
             if (maintain_branch and phase is ForkPhase.TURN
                     and commit_started is None and fork_visible):
                 last_fork = detection
@@ -424,8 +460,10 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
             elif phase is ForkPhase.REJOIN:
                 virtual_line_offset = rejoin_offset
                 steering = recovery_steering(virtual_line_offset)
-                commanded_throttle = throttle
-                if center_entry:
+                commanded_throttle = (throttle if fork_visible and center_missing_since is None
+                                      else min(throttle, BRANCH_THROTTLE_LIMIT))
+                if center_entry and (not fork_visible or not detection.near_visible
+                                     or detection.path_offset is None or abs(steering) >= 20):
                     commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
             elif (phase is ForkPhase.APPROACH and branch == "center" and fork_visible
                   and detection.path_offset is None and detection.stem_line is not None):
