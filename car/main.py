@@ -82,8 +82,8 @@ def main() -> int:
     drive_check.add_argument("--duration", type=float, default=1.0, help="seconds, at most 5")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--drive", action="store_true", help="enable motor and steering")
-    common.add_argument("--reverse-throttle", type=float, default=0.10,
-                        help="reverse magnitude, 0.09 to 0.12")
+    common.add_argument("--reverse-throttle", type=float, default=0.15,
+                        help="reverse magnitude, 0.09 to 0.15 (default 0.15)")
     common.add_argument("--reverse-time-scale", type=float, default=1.0,
                         help="scale reverse replay duration, 0.5 to 2")
     common.add_argument("--panel", action="store_true",
@@ -119,8 +119,8 @@ def main() -> int:
         return 0
 
     if args.command in ("follow-line", "reverse-to-y"):
-        if not 0.09 <= args.reverse_throttle <= 0.12:
-            parser.error("--reverse-throttle must be between 0.09 and 0.12")
+        if not 0.09 <= args.reverse_throttle <= 0.15:
+            parser.error("--reverse-throttle must be between 0.09 and 0.15")
         if not 0.5 <= args.reverse_time_scale <= 2:
             parser.error("--reverse-time-scale must be between 0.5 and 2")
         if args.command == "follow-line" and args.return_to_y and not args.branch:

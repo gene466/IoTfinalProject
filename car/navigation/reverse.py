@@ -41,7 +41,7 @@ class ReturnPath:
     """Estimate travel by integrating throttle over time, anchored at the fork."""
 
     def __init__(self, steps, throttle, time_scale=1.0):
-        if not 0.09 <= throttle <= 0.12 or not 0.5 <= time_scale <= 2:
+        if not 0.09 <= throttle <= 0.15 or not 0.5 <= time_scale <= 2:
             raise ValueError("Invalid reverse throttle or time scale")
         if not 3 <= len(steps) <= 600:
             raise ValueError("Need a forward recording with a Y and an exit")
@@ -170,7 +170,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                 else:
                     aligned = 0
                     steering = _feedback(d.offset, d.path_heading_degrees)
-                    throttle = -min(path.throttle, 0.10)
+                    throttle = -path.throttle
             elif seen_stem:
                 stop = "stem_lost"
             elif step is None:

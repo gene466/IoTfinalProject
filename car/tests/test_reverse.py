@@ -29,9 +29,9 @@ def fork(y=135, center=122, end=122):
     return image
 
 
-def route(side=1):
+def route(side=1, throttle=0.10):
     return ReturnPath([RouteStep(i * 100_000_000, side * (20 - i), 0.10,
-                            i < 3, 0.0, 0.0) for i in range(10)], 0.10)
+                            i < 3, 0.0, 0.0) for i in range(10)], throttle)
 
 
 class Run:
@@ -58,10 +58,10 @@ class Run:
     def submit(self, timestamp, sample):
         self.samples.append(sample)
 
-    def run(self, branch="right", duration=5):
+    def run(self, branch="right", duration=5, throttle=0.10):
         with patch("navigation.reverse.monotonic", lambda: self.frame / 10), \
                 patch("navigation.reverse.monotonic_ns", lambda: self.frame * 100_000_000):
-            return reverse_to_y(self, ReverseDetector(), route(1 if branch == "right" else -1),
+            return reverse_to_y(self, ReverseDetector(), route(1 if branch == "right" else -1, throttle),
                                 branch, duration, drive=self, panel=self,
                                 report=lambda _: None)
 
@@ -99,6 +99,13 @@ class ReverseTests(unittest.TestCase):
             self.assertEqual(run.commands[0], (-0.10, 11 * sign))
             self.assertTrue(all(t < 0 and s * sign > 0 for t, s in run.commands))
             self.assertEqual(run.samples[-1]["aligned_frames"], 3)
+
+    def test_full_reverse_throttle_in_replay_and_alignment(self):
+        run = Run([tape(), fork(center=160, end=160)] + [fork()] * 3)
+        self.assertEqual(run.run(throttle=0.15).reason, "returned_to_y")
+        self.assertEqual([t for t, _ in run.commands], [-0.15, -0.15])
+        with self.assertRaises(ValueError):
+            route(throttle=0.16)
 
     def test_off_center_and_angled_stems_need_correction(self):
         run = Run([fork(center=160, end=160), fork(center=122, end=152)] + [fork()] * 3)
