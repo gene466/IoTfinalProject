@@ -177,7 +177,8 @@ class LineDetectorTests(unittest.TestCase):
         image = np.full((240, 320, 3), 210, dtype=np.uint8)
         cv2.line(image, (0, 130), (140, 239), (45, 45, 45), 40)
         result = self.detector.detect(image, branch="left")
-        self.assertEqual(result.reason, "selected_branch")
+        self.assertEqual(result.reason, "line")
+        self.assertTrue(result.single_track)
         self.assertLess(result.branch_heading_offset, -0.35)
 
 

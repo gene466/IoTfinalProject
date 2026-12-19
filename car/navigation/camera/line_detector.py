@@ -1,4 +1,4 @@
-"""Find a dark line in the lower part of a camera frame.
+"""Measure tape geometry, including both arms and the optional stem of a fork.
 
 This module only reports image measurements. It never controls the car.
 """
@@ -61,6 +61,8 @@ class LineDetection:
     path_heading_degrees: float | None = None
     path_offset: float | None = None
     single_track: bool = False
+    arms: tuple[tuple[float, int, float, int], ...] = ()
+    stem_line: tuple[float, int, float, int] | None = None
 
 
 class LineDetector:
@@ -93,16 +95,14 @@ class LineDetector:
             if branch not in ("left", "right"):
                 raise ValueError("branch must be left or right")
             full_mask = gray_full <= threshold
-            junction = _find_y_junction(full_mask, roi_top_y, width, height,
-                                        threshold, branch,
-                                        self.config.reference_x_fraction)
-            if junction is not None:
-                return junction
-            path = _track_selected_branch(full_mask, roi_top_y, width, height,
-                                          threshold, branch,
-                                          self.config.reference_x_fraction)
-            if path is not None:
-                return path
+            rows = _tape_rows(full_mask)
+            reference = self.config.reference_x_fraction
+            fork = _fork(rows, full_mask, threshold, branch, reference)
+            if fork is not None:
+                return fork
+            arm = _separate_arm(rows, width, height, threshold, branch, reference)
+            if arm is not None:
+                return arm
         far_threshold = max(threshold, int(background * 0.55))
         corner_direction = _find_corner_direction(gray_full <= far_threshold)
 
@@ -165,14 +165,6 @@ class LineDetector:
                              path_heading_degrees=path[2], path_offset=path[3])
 
 
-def _dark_runs(row: np.ndarray, minimum_width: int) -> list[tuple[int, int]]:
-    edges = np.diff(np.pad(row.astype(np.int8), 1))
-    starts = np.flatnonzero(edges == 1)
-    ends = np.flatnonzero(edges == -1)
-    return [(int(start), int(end)) for start, end in zip(starts, ends)
-            if end - start >= minimum_width]
-
-
 def _line_offset(center_x: float, width: int, reference_x_fraction: float) -> float:
     half_width = (width - 1) / 2
     reference_x = (width - 1) * reference_x_fraction
@@ -191,121 +183,161 @@ def _path_geometry(far_y: float, far_x: float, near_y: float, near_x: float,
             _line_offset(target_x, width, reference_x_fraction))
 
 
-def _find_y_junction(mask: np.ndarray, roi_top_y: int, width: int, height: int,
-                     threshold: int, branch: str,
-                     reference_x_fraction: float) -> LineDetection | None:
-    """Find two distant arms that converge on one visible near stem."""
-    minimum_width = max(5, int(width * 0.025))
-    near_centers = []
-    near_widths = []
-    for y in range(int(height * 0.83), height, 3):
-        runs = _dark_runs(mask[y], minimum_width)
-        if len(runs) != 1:
-            continue
-        start, end = runs[0]
-        near_centers.append((start + end - 1) / 2)
-        near_widths.append(end - start)
-    if len(near_centers) < 5:
+@dataclass(frozen=True)
+class TapeFit:
+    """Horizontal position as a function of image row, with observed support."""
+    slope: float
+    intercept: float
+    first: int
+    last: int
+    width: float
+
+    def x(self, y):
+        return self.slope * y + self.intercept
+
+    @property
+    def segment(self):
+        return self.x(self.first), self.first, self.x(self.last), self.last
+
+
+def _fit_tape(samples, width, min_span):
+    if len(samples) < 5 or samples[-1][0] - samples[0][0] < min_span:
         return None
-    near_center = float(np.median(near_centers))
-    near_width = float(np.median(near_widths))
-    if near_width > width * 0.35:
+    y, x, widths = np.asarray(samples).T
+    # Reject clipped tips and isolated blobs before the final least-squares fit.
+    slope, intercept = np.polyfit(y, x, 1)
+    good = np.abs(x - (slope * y + intercept)) <= width * 0.04
+    if good.sum() < max(5, len(samples) * 0.8) or np.ptp(y[good]) < min_span:
+        return None
+    if not good.all():
+        slope, intercept = np.polyfit(y[good], x[good], 1)
+    return TapeFit(float(slope), float(intercept), int(y[good][0]), int(y[good][-1]),
+                   float(np.median(widths[good])))
+
+
+def _tape_rows(mask):
+    """Extract all horizontal runs once, retaining their full-frame coordinates."""
+    width = mask.shape[1]
+    step = 2
+    edges = np.diff(np.pad(mask[::step].astype(np.int8), ((0, 0), (1, 1))), axis=1)
+    rows, starts = np.nonzero(edges == 1)
+    _, ends = np.nonzero(edges == -1)
+    spans = ends - starts
+    valid = spans >= max(5, int(width * 0.025))
+    result = {}
+    for row, x, span in zip(rows[valid].tolist(), starts[valid].tolist(), spans[valid].tolist()):
+        result.setdefault(row * step, []).append((x, x + span))
+    return result
+
+
+def _sample(y, run):
+    a, b = run
+    return y, (a + b - 1) / 2, b - a
+
+
+def _fork(rows, full_mask, threshold, branch, reference):
+    """Find two converging arms and their merge. The stem is optional."""
+    height, width = full_mask.shape
+    pairs = [(y, runs[0], runs[1]) for y, runs in rows.items()
+             if len(runs) == 2 and runs[1][0] - runs[0][1] >= width * 0.01]
+    if len(pairs) < 5:
+        return None
+    split = pairs[-1][0]
+    # An actual fork must join into the same stripe just below the gap.
+    gap_x = (pairs[-1][1][1] + pairs[-1][2][0]) / 2
+    merged = [_sample(y, runs[0]) for y, runs in rows.items()
+              if y > split and len(runs) == 1 and runs[0][1] - runs[0][0] < width * 0.60]
+    if (not merged or merged[0][0] - split > height * 0.06
+            or abs(merged[0][1] - gap_x) > merged[0][2] / 2
+            or merged[-1][0] < height * 0.93):
+        return None
+    # A coincident dark patch below two unrelated marks is not a merge.
+    # Only look below the last gap so an upper crossbar cannot connect them.
+    _, labels = cv2.connectedComponents(full_mask[split:].astype(np.uint8))
+    join = labels[0, pairs[-1][1][1] - 1]
+    if (labels[0, pairs[-1][2][0]] != join
+            or labels[merged[-1][0] - split, round(merged[-1][1])] != join):
+        return None
+    arms = []
+    for idx in (1, 2):
+        # One arm can start outside the camera. Fit its visible interior,
+        # never the centre of a stripe truncated at the image boundary.
+        samples = [_sample(row[0], row[idx]) for row in pairs
+                   if row[idx][0] > 0 and row[idx][1] < width]
+        fit = _fit_tape(samples, width, height * 0.035)
+        if fit is None:
+            return None
+        arms.append(fit)
+    left, right = arms
+    convergence = left.slope - right.slope
+    if convergence <= 0.15:
+        return None
+    cross_y = (right.intercept - left.intercept) / convergence
+    if not split - 2 <= cross_y <= height + (left.width + right.width) / convergence:
         return None
 
-    split_rows = []
-    for y in range(0, int(height * 0.70), 2):
-        runs = _dark_runs(mask[y], minimum_width)
-        if len(runs) != 2:
-            continue
-        left, right = runs
-        gap = right[0] - left[1]
-        if (gap < width * 0.05
-                or abs((left[1] + right[0]) / 2 - near_center) > width * 0.25):
-            continue
-        split_rows.append((y, (left[0] + left[1] - 1) / 2,
-                           (right[0] + right[1] - 1) / 2))
-    if len(split_rows) < 5 or split_rows[-1][0] < height * 0.04:
-        return None
-    # Use the farthest reliable rows for a heading estimate, while the stem
-    # remains the near-position reference for straight-line correction.
-    # Five split rows are enough to accept a fork. Do not use the very
-    # same rows for both endpoints (zero vertical span).
-    group_size = 2 if len(split_rows) == 5 else max(5, len(split_rows) // 3)
-    far_rows = split_rows[:group_size]
-    selected = 1 if branch == "left" else 2
-    target_x = float(np.median([row[selected] for row in far_rows]))
-    near_rows = split_rows[-group_size:]
-    path = _path_geometry(
-        float(np.median([row[0] for row in far_rows])), target_x,
-        float(np.median([row[0] for row in near_rows])),
-        float(np.median([row[selected] for row in near_rows])),
-        max(0.0, split_rows[-1][0] - height * 0.4),
-        width, height, reference_x_fraction,
-    )
-    half_width = (width - 1) / 2
+    # Below the join, only a long, distinct common stripe can establish
+    # vehicle alignment. A broad V at the bottom is valid for choosing an arm.
+    stem_rows = [row for row in merged if row[0] >= cross_y and row[2] < width * 0.32]
+    stem = _fit_tape(stem_rows, width, height * 0.25)
+    if stem is not None and stem.last < height * 0.94:
+        stem = None
+    near_x = float(np.median([row[1] for row in merged[-5:]]))
+    near_width = stem.width if stem else merged[-1][2]
+    chosen = left if branch == "left" else right
+    target_y = max(0.0, split - height * 0.4)
+    # Keep the target on the measured arm if the top of that arm is clipped.
+    if chosen.first > height * 0.08:
+        target_y = max(target_y, chosen.first)
+    path = _path_geometry(chosen.first, chosen.x(chosen.first), chosen.last,
+                          chosen.x(chosen.last), target_y, width, height, reference)
     return LineDetection(
-        True, True, "y_junction", near_center,
-        _line_offset(near_center, width, reference_x_fraction),
-        (int(near_center - near_width / 2), split_rows[-1][0],
-         int(near_width), height - split_rows[-1][0]),
-        roi_top_y, threshold, 0,
-        (target_x - near_center) / half_width, split_rows[-1][0],
-        path_line=path[0], path_target=path[1],
+        True, True, "y_junction", near_x, _line_offset(near_x, width, reference),
+        (round(near_x - near_width / 2), split, round(near_width), height - split),
+        0, threshold, branch_heading_offset=(chosen.x(chosen.first) - near_x) / ((width - 1) / 2),
+        junction_y=split, path_line=path[0], path_target=path[1],
         path_heading_degrees=path[2], path_offset=path[3],
+        arms=(left.segment, right.segment), stem_line=stem.segment if stem else None,
     )
 
 
-def _track_selected_branch(mask: np.ndarray, roi_top_y: int, width: int,
-                           height: int, threshold: int,
-                           branch: str,
-                           reference_x_fraction: float) -> LineDetection | None:
-    """Follow the chosen diagonal after the Y's stem leaves the camera view."""
+def _separate_arm(rows, width, height, threshold, branch, reference):
+    """After the join leaves the frame, select a visible, continuous stripe."""
     points = []
-    single_track = True
-    minimum_width = max(5, int(width * 0.025))
-    for y in range(int(height * 0.3), height, 3):
-        runs = _dark_runs(mask[y], minimum_width)
-        if not runs:
+    multiple = False
+    for y, runs in rows.items():
+        if y < height * 0.30:
             continue
-        if len(runs) > 1:
-            single_track = False
-        start, end = runs[0] if branch == "left" else runs[-1]
-        if end - start > width * 0.42:
-            continue
-        points.append((y, (start + end - 1) / 2))
-    if (len(points) < 12 or points[-1][0] < height * 0.9
-            or points[-1][0] - points[0][0] < height * 0.30):
+        multiple |= len(runs) > 1
+        point = _sample(y, runs[0 if branch == "left" else -1])
+        if point[2] < width * 0.42:
+            points.append(point)
+    if not points or points[-1][0] < height * 0.90:
         return None
-    sample_count = max(3, len(points) // 4)
-    near_x = float(np.median([x for _, x in points[-sample_count:]]))
-    side = -1 if branch == "left" else 1
-    points = [(y, x) for y, x in points
-              if side * (x - near_x) >= -width * 0.06]
-    if (len(points) < 12 or points[-1][0] < height * 0.9
-            or points[-1][0] - points[0][0] < height * 0.25):
+    # Follow a connected run from the bottom upwards. Do not splice another
+    # arm into the fit where the requested arm leaves the field of view.
+    start = len(points) - 1
+    while start:
+        y, x, w = points[start]
+        prev_y, prev_x, prev_w = points[start - 1]
+        if y - prev_y > height * 0.05 or abs(x - prev_x) > (w + prev_w) / 2:
+            break
+        start -= 1
+    fit = _fit_tape(points[start:], width, height * 0.30)
+    if fit is None or fit.last < height * 0.90:
         return None
-    sample_count = max(3, len(points) // 4)
-    far = [x for _, x in points[:sample_count]]
-    near = [x for _, x in points[-sample_count:]]
-    near_x = float(np.median(near))
-    far_x = float(np.median(far))
-    if side * (far_x - near_x) < -width * 0.06:
-        return None
-    half_width = (width - 1) / 2
-    path = _path_geometry(
-        float(np.median([y for y, _ in points[:sample_count]])), far_x,
-        float(np.median([y for y, _ in points[-sample_count:]])), near_x,
-        height * 0.5, width, height, reference_x_fraction,
-    )
+    near_x = fit.x(fit.last - (fit.last - fit.first) / 8)
+    path = _path_geometry(fit.first, fit.x(fit.first), fit.last, fit.x(fit.last),
+                          height * 0.5, width, height, reference)
     return LineDetection(
-        True, True, "selected_branch", near_x,
-        _line_offset(near_x, width, reference_x_fraction),
-        (int(min(x for _, x in points)), min(y for y, _ in points),
-         int(max(x for _, x in points) - min(x for _, x in points) + 1),
-         max(y for y, _ in points) - min(y for y, _ in points) + 1),
-        roi_top_y, threshold, 0, (far_x - near_x) / half_width,
-        path_line=path[0], path_target=path[1],
-        path_heading_degrees=path[2], path_offset=path[3], single_track=single_track,
+        True, True, "selected_branch" if multiple else "line", near_x,
+        _line_offset(near_x, width, reference),
+        (round(min(fit.x(fit.first), fit.x(fit.last)) - fit.width / 2), fit.first,
+         round(abs(fit.x(fit.last) - fit.x(fit.first)) + fit.width), fit.last - fit.first + 1),
+        int(height * 0.30), threshold,
+        branch_heading_offset=(fit.x(fit.first) - near_x) / ((width - 1) / 2),
+        path_line=path[0], path_target=path[1], path_heading_degrees=path[2],
+        path_offset=path[3], single_track=not multiple,
     )
 
 
@@ -364,6 +396,11 @@ def draw_debug(image_rgb: np.ndarray, result: LineDetection,
         (0, 255, 255), 1
     )
     if result.found:
+        for x1, y1, x2, y2 in result.arms:
+            cv2.line(overlay, (round(x1), y1), (round(x2), y2), (255, 175, 0), 2)
+        if result.stem_line is not None:
+            x1, y1, x2, y2 = result.stem_line
+            cv2.line(overlay, (round(x1), y1), (round(x2), y2), (0, 255, 0), 2)
         if result.path_line is not None:
             x_top, y_top, x_bottom, y_bottom = result.path_line
             cv2.line(overlay, (round(x_top), round(y_top)),

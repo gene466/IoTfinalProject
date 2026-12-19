@@ -1,8 +1,8 @@
 """Run one short line-following attempt from current camera frames."""
 
 from collections import deque
-from dataclasses import dataclass
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from enum import Enum
 import json
 from pathlib import Path
 from time import monotonic, monotonic_ns
@@ -17,6 +17,17 @@ CORNER_LINE_LOSS_SECONDS = 0.5
 CORNER_MIN_TURN_SECONDS = 1.5
 BRANCH_THROTTLE_LIMIT = 0.10
 ALIGNMENT_DEGREES = 10.0
+
+
+class ForkPhase(Enum):
+    APPROACH = "approach"
+    TURN = "turn"
+    SETTLE = "settle"
+    ALIGNED = "aligned"
+
+    @property
+    def low_gain(self):
+        return self in (ForkPhase.SETTLE, ForkPhase.ALIGNED)
 
 
 def _left_entry_offset(detection, control_offset, scale):
@@ -66,10 +77,8 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
     corner_last_visible = 0.0
     reacquired_frames = 0
     edges = EdgeTracker()
-    branch_seen = False
-    branch_complete = False
+    phase = ForkPhase.APPROACH
     aligned_frames = 0
-    settling = False
     last_branch_x = None
     last_frame_ns = None
     recent = deque(maxlen=120) if debug_dir is not None else None
@@ -78,7 +87,8 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
         while monotonic() - started < duration:
             frame = camera.capture_frame()
             frames += 1
-            if branch is not None and not branch_complete:
+            # A steering transition must not turn off fork perception.
+            if branch is not None:
                 detection = detector.detect(frame.image, branch=branch)
             else:
                 detection = detector.detect(frame.image)
@@ -98,9 +108,10 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
             if monotonic() - started >= duration:
                 return FollowResult("duration_complete", frames, monotonic() - started)
             if branch is not None and detection.reason == "y_junction":
-                if not branch_seen:
+                if phase is not ForkPhase.TURN:
                     controller.reset_error()
-                branch_seen = True
+                phase = ForkPhase.TURN
+                aligned_frames = 0
             dt = (1 / 15 if last_frame_ns is None else
                   max(1 / 30, min(0.25, (frame.received_at_ns - last_frame_ns) / 1e9)))
             last_frame_ns = frame.received_at_ns
@@ -148,7 +159,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     reason = "edge_lost" if edges.recovering else detection.reason
                     report(f"frame {frame.frame_id}: {reason}; stopped")
                     return FollowResult(reason, frames, monotonic() - started)
-                if branch_seen and (detection.reason == "line" or edges.recovering):
+                if phase is not ForkPhase.APPROACH and (detection.reason == "line" or edges.recovering):
                     center_x = getattr(detection, "center_x", None)
                     if (last_branch_x is None or center_x is None
                             or abs(center_x - last_branch_x) > frame.image.shape[1] * 0.25):
@@ -157,7 +168,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                                             monotonic() - started)
                     # For a return run leave a visible segment for the front
                     # camera instead of driving until all evidence disappears.
-                    if (route is not None and settling and detection.reason == "line"
+                    if (route is not None and phase.low_gain and detection.reason == "line"
                             and detection.bbox[3] <= frame.height * 0.46
                             and abs(detection.offset) < 0.35
                             and abs(detection.path_heading_degrees) <= 15):
@@ -169,8 +180,8 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                         return FollowResult("branch_geometry_lost", frames,
                                             monotonic() - started)
                     virtual_line_offset = detection.offset
-                exiting = branch_seen and detection.reason != "y_junction"
-                if exiting and not branch_complete:
+                exiting = phase is not ForkPhase.APPROACH and detection.reason != "y_junction"
+                if exiting and phase is not ForkPhase.ALIGNED:
                     # The stem at a Y is not the selected arm. Only use the
                     # near position once the fork itself is out of view.
                     side = 1 if branch == "right" else -1
@@ -187,12 +198,9 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     # Latch once the arm straightens or the car has already
                     # turned past it. A later swing must not restore turn gain.
                     if single and heading is not None and side * heading <= ALIGNMENT_DEGREES:
-                        settling = True
-                elif not exiting:
-                    aligned_frames = 0
-                    settling = False
-                if (branch == "left" and branch_seen and not settling and not branch_complete
-                        and detection.reason in ("y_junction", "selected_branch")):
+                        phase = ForkPhase.SETTLE
+                if (branch == "left" and phase is ForkPhase.TURN
+                        and detection.branch_heading_offset is not None):
                     virtual_line_offset = _left_entry_offset(
                         detection, virtual_line_offset, left_turn_scale)
                 # Do not amplify the turn when the far tape is already
@@ -205,9 +213,9 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     if edge.side * (target - virtual_line_offset) > 0:
                         virtual_line_offset += risk * 0.6 * (target - virtual_line_offset)
                 steering = controller.update(virtual_line_offset, dt=dt, unwind=exiting,
-                                             tracking=settling, edge=risk)
+                                             tracking=phase.low_gain, edge=risk)
                 if aligned_frames >= 3:
-                    branch_complete = True
+                    phase = ForkPhase.ALIGNED
                     aligned_frames = 0
                     controller.reset_error()
                     report(f"frame {frame.frame_id}: branch complete; following single line")
@@ -218,13 +226,13 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                         steering += 0.12 * preview * heading
                         steering = max(-STEERING_LIMIT_DEGREES,
                                        min(STEERING_LIMIT_DEGREES, steering))
-                if branch_seen:
+                if phase is not ForkPhase.APPROACH:
                     last_branch_x = getattr(detection, "center_x", None)
                 commanded_throttle = throttle
                 # A zero crossing during oscillation is not a stable straight.
-                if settling or edge.strength > 0:
+                if phase.low_gain or edge.strength > 0:
                     commanded_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
-                elif branch_seen:
+                elif phase is not ForkPhase.APPROACH:
                     turn_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
                     turn_fraction = min(1.0, abs(steering) / 20.0)
                     commanded_throttle -= (throttle - turn_throttle) * turn_fraction
@@ -235,7 +243,8 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                     sample["route_offset"] = edge.offset
                     sample["route_heading"] = edge.heading
                 sample["branch"] = branch
-                sample["exit_tracking"] = settling
+                sample["exit_tracking"] = phase.low_gain
+                sample["fork_phase"] = phase.value
                 sample["steering_degrees"] = steering
                 sample["commanded_throttle"] = commanded_throttle
                 sample["virtual_line_offset"] = (virtual_line_offset
@@ -264,7 +273,7 @@ def follow_line(camera, detector, controller, duration: float, throttle: float,
                         path_text += f", heading={heading:+.0f} deg"
                 report(f"frame {frame.frame_id}: offset={offset_text}, "
                        f"steering={steering:+.1f} deg, throttle={commanded_throttle:.2f}, "
-                       f"corner={corner_direction}, exit_tracking={settling}"
+                       f"corner={corner_direction}, exit_tracking={phase.low_gain}"
                        f"{branch_text}{path_text}, recovery={edge.recovery or 'none'}, reason={detection.reason}")
         return FollowResult("duration_complete", frames, monotonic() - started)
     finally:

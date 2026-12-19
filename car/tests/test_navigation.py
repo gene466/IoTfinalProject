@@ -89,7 +89,7 @@ class NavigationTests(unittest.TestCase):
             self.assertAlmostEqual(controller.update(0, unwind=True), side * 1.8)
             self.assertLess(side * controller.update(-side * 0.2, unwind=True), 0)
 
-    def test_exit_corrects_near_drift_and_releases_branch_once(self) -> None:
+    def test_exit_corrects_near_drift_and_keeps_fork_perception(self) -> None:
         for branch, side in (("right", 1), ("left", -1)):
             requests = []
             straight = detection(reason="selected_branch", center_x=122, path_offset=0,
@@ -117,7 +117,7 @@ class NavigationTests(unittest.TestCase):
             result = follow_line(FakeCamera(), SimpleNamespace(detect=detect),
                                  SteeringController(kp=30), 1, 0.1, drive=drive,
                                  report=lambda _: None, branch=branch)
-            self.assertEqual(requests, [branch] * 8 + [None, None])
+            self.assertEqual(requests, [branch] * 10)
             self.assertGreater(side * drive.commands[0][1], 0)
             self.assertLess(side * drive.commands[1][1], 0)
             self.assertEqual(result.reason, "no_candidate")

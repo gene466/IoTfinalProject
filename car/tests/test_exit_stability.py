@@ -39,7 +39,7 @@ class DelayedCar:
         # Project near and far points on a straight line, in metres.
         near = -(self.x + 0.30 * tan(self.yaw)) / 0.18
         far = -(self.x + 0.52 * tan(self.yaw)) / 0.18
-        reason = "selected_branch" if branch else "line"
+        reason = "line"
         if self.frame == 1:
             far = 0.36 * self.side
             reason = "y_junction"
