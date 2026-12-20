@@ -1,10 +1,22 @@
 # 智慧清運 Cloud
 
+## 為第二台垃圾桶 bin02 配置 IoT 憑證
+
+bin02 與 bin01 共用現有雪梨區域的 `smartwaste` 堆疊；堆疊已含 bin02 的 topic、IoT policy 與狀態欄位，**無須再建立或部署另一個 stack**。在第二台 RPi 產生私鑰與 `bin02.csr`，只把公開 CSR 上傳到 CloudShell。CloudShell 也上傳最新版 [setup_bin.py](setup_bin.py)，執行：
+
+```bash
+export AWS_DEFAULT_REGION=ap-southeast-2
+aws cloudformation describe-stacks --stack-name smartwaste --query 'Stacks[0].StackStatus' --output text
+python3 setup_bin.py --device bin02 --csr bin02.csr
+```
+
+腳本只針對 bin02 Thing 建立憑證、附加堆疊的 bin02Policy 並啟用；如果 bin02 已附憑證則會停止，以免重複申請。下載 CloudShell 產生的 `bin02.crt`，傳到第二台 RPi 的 `~/.smartwaste/device.crt`，私鑰則保留在該 RPi 的 `~/.smartwaste/private.key`。第二台 bridge 要用 `--device bin02`；Arduino 使用同一份 D7 超聲波、D9 servo 程式，距離參數需依第二台實測。`monitor01` 是同一套 Cognito 帳號，不必為 bin02 再建立一個。
+
 ## 對接後倒桶流程（2026-12-19）
 
 現有 `POST /collect` 是使用者的高階收運請求，不提供直接開底板的 HTTP API。車端在 `smartwaste/tasks/events` 回報 `docked`，cloud 核對 `task_id` 與 `target` 後向 `smartwaste/bins/{bin_id}/command` 發 `empty`。垃圾桶在既有 status topic 回報 `dump_result=completed` 或 `failed`（失敗附 `reason`）。完成後 cloud 向車端 command topic 發 `depart`，失敗時發 `abort`。倒桶待回報逾時 45 秒會將任務標成 `failed`；排程每分鐘檢查一次。車端在收到 `depart` 並完成運輸後再送 `completed`。完整訊息格式見根目錄 [HANDOFF.md](../HANDOFF.md)。
 
-這一輪沒有修改 `car/`。CloudShell 上傳新版 `stack.json` 與 [simulate_car.py](simulate_car.py)，部署堆疊後，先執行 `python3 simulate_car.py --bin-id bin01 --event idle` 模擬車端在線，再於 30 秒內透過現有 App 的收運按鈕建立任務，取得 `task_id`。執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event arrive` 會模擬 `accepted`、`in_progress`、`docked`。垃圾桶回報完成、看到車端 MQTT `depart` 後，再執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event completed`。桶端需先上傳新 Arduino 程式並啟動 `bridge.py --endpoint HOST`。
+這一輪沒有修改 `car/`。CloudShell 上傳新版 `stack.json` 與 [simulate_car.py](simulate_car.py)，部署堆疊後，先執行 `python3 simulate_car.py --bin-id bin01 --event idle` 模擬車端在線，再透過已驗證的 Cognito 帳號呼叫 `POST /collect` 建立任務，取得 `task_id`。目前 Flutter App 的派車按鈕仍是模擬，不能建立真實任務。執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event arrive` 會模擬 `accepted`、`in_progress`、`docked`。垃圾桶回報完成、看到車端 MQTT `depart` 後，再執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event completed`。桶端需先上傳新 Arduino 程式並啟動 `bridge.py --endpoint HOST`。
 
 本目錄獨立於 Flutter。所有指令在專案根目錄 IoTfinalProject 執行，AWS 操作則在 CloudShell 執行。初版支援手動派車，手機 UI 仍使用模擬資料。
 

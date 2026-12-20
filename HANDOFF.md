@@ -81,3 +81,7 @@ main.py follow-line
 cloud 核對目前任務與目標桶後，下達 `{"command":"empty","task_id":"<task_id>","command_id":"<task_id>","expires_at":"..."}`。垃圾桶在既有 `smartwaste/bins/{bin_id}/status` 回報 `{"device_id":"bin01","task_id":"<task_id>","command_id":"<task_id>","dump_result":"completed","timestamp":"..."}`；失敗時 `dump_result` 為 `failed` 並附 `reason`。完成後 cloud 才向車端發 `{"command":"depart","task_id":"<task_id>","target":"bin01"}`；失敗時發 `abort`，任務標記 `failed`。車收到 `depart`、完成運輸後再向 `smartwaste/tasks/events` 發 `completed`。垃圾桶完成前送來的車端 `completed` 會被忽略。車端實作時使用相同 task_id，並處理 MQTT QoS 1 的重複訊息。
 
 目前以 [cloud/simulate_car.py](cloud/simulate_car.py) 代替車端：先在 CloudShell 執行 `python3 simulate_car.py --bin-id bin01 --event idle` 建立車端在線狀態；建立 `/collect` 任務後，執行 `python3 simulate_car.py --task-id <task_id> --bin-id bin01 --event arrive`；看到 `depart` 後執行相同指令但改為 `--event completed`。若要模擬車端失敗則用 `--event failed`。此腳本只發車端事件，不操作 `car/`。
+
+2026-12-20 第一台 bin01 實測：底板打開後超聲波穩定讀到 14.9 cm，原假設 26 cm 會使流程在 20 秒後回報 `empty_timeout`。以 `--empty 13 --floor 14.9` 重跑後，cloud 任務記錄 `dump_state=completed`，模擬車回報運輸完成後任務 `status=completed`。這個實測值尚未改成程式預設值；重啟第一台 bridge 時必須明寫 `--floor 14.9`。
+
+第二台垃圾桶固定使用 `bin02`，與 bin01 共用雪梨 `smartwaste` 堆疊，不要另建堆疊，也不要共用 bin01 憑證或 MQTT client ID。第二台 RPi 為 `b12901058@192.168.50.123`（主機名稱 ESPNSE），repo 在 `~/Downloads/IoTfinalProject`，Arduino Uno 在 `/dev/ttyACM0`。已準備 `trashcan/.venv`，5 個垃圾桶單元測試通過；私鑰與 `bin02.csr` 在該 RPi `~/.smartwaste/`，公開 CSR 的筆電副本在本機專用 `.local_codex/bin02.csr`。CloudShell 使用新版 `cloud/setup_bin.py --device bin02 --csr bin02.csr` 取得獨立憑證。第二台需自行量測關閉空桶與打開後地面距離後再啟動 bridge。

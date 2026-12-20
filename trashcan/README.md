@@ -1,5 +1,11 @@
 # bin01 實測指南
 
+## 第二台垃圾桶 bin02（2026-12-20）
+
+bin02 使用同一個雪梨 `smartwaste` CloudFormation 堆疊，但必須有自己的 IoT Thing、憑證、政策和 MQTT client ID `bin02`；不可複製 bin01 的私鑰或憑證。第二台 RPi 是 `b12901058@192.168.50.123`，repo 在 `~/Downloads/IoTfinalProject`，Arduino Uno 在 `/dev/ttyACM0`。已建立 `trashcan/.venv`、安裝依賴並在該 RPi 的 `~/.smartwaste/` 產生 `private.key`、`bin02.csr`、`AmazonRootCA1.pem`。私鑰只留在該 RPi；公開 CSR 可上傳 CloudShell。CloudShell 請使用新版 `cloud/setup_bin.py --device bin02 --csr bin02.csr`，取得 `bin02.crt` 後傳到 RPi 的 `~/.smartwaste/device.crt`。詳細步驟見 [Cloud 手冊](../cloud/README.md)。
+
+燒錄同一份 [ultrasonic_bin.ino](arduino/ultrasonic_bin/ultrasonic_bin.ino) 到第二台的 Arduino，測量這台桶**自己**的關閉空桶與打開後地面距離，再以 `--device bin02 --empty E --floor F` 啟動 bridge。不可直接沿用 bin01 的實測值。第一台 bin01 曾實測打開後 14.9 cm，使用 `--empty 13 --floor 14.9` 完成倒桶；初始假設 26 cm 對第一台不適用。
+
 ## 底板倒桶（新版）
 
 Arduino 超聲波接 D7、底板 servo 訊號接 D9，servo 供電與 Arduino 共地。上傳 [ultrasonic_bin.ino](arduino/ultrasonic_bin/ultrasonic_bin.ino) 後，開機預設下 0° 關閉命令；RPi 串口送 `OPEN` 加換行會下 90°、送 `CLOSE` 加換行會下 0°。Arduino 持續輸出超聲波距離 JSON。
