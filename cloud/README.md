@@ -10,7 +10,7 @@ aws cloudformation describe-stacks --stack-name smartwaste --query 'Stacks[0].St
 python3 setup_bin.py --device bin02 --csr bin02.csr
 ```
 
-腳本只針對 bin02 Thing 建立憑證、附加堆疊的 bin02Policy 並啟用；如果 bin02 已附憑證則會停止，以免重複申請。下載 CloudShell 產生的 `bin02.crt`，傳到第二台 RPi 的 `~/.smartwaste/device.crt`，私鑰則保留在該 RPi 的 `~/.smartwaste/private.key`。第二台 bridge 要用 `--device bin02`；Arduino 使用同一份 D7 超聲波、D9 servo 程式，距離參數需依第二台實測。`monitor01` 是同一套 Cognito 帳號，不必為 bin02 再建立一個。
+腳本只針對 bin02 Thing 建立憑證、附加堆疊的 bin02Policy 並啟用；如果 bin02 已附憑證則會停止，以免重複申請。下載 CloudShell 產生的 `bin02.crt`，傳到第二台 RPi 的 `~/.smartwaste/device.crt`，私鑰則保留在該 RPi 的 `~/.smartwaste/private.key`。第二台 bridge 要用 `--device bin02`；Arduino 使用同一份 D7 超聲波、D9 servo 程式。2026-12-20 已以 `--empty 12 --floor 16` 成功完成 bin02 倒桶任務，cloud 記錄 `dump_state=completed`、`status=completed`；這兩個距離仍須明寫，程式預設不同。`monitor01` 是同一套 Cognito 帳號，不必為 bin02 再建立一個。
 
 ## 對接後倒桶流程（2026-12-19）
 

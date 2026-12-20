@@ -4,7 +4,7 @@
 
 bin02 使用同一個雪梨 `smartwaste` CloudFormation 堆疊，但必須有自己的 IoT Thing、憑證、政策和 MQTT client ID `bin02`；不可複製 bin01 的私鑰或憑證。第二台 RPi 是 `b12901058@192.168.50.123`，repo 在 `~/Downloads/IoTfinalProject`，Arduino Uno 在 `/dev/ttyACM0`。已建立 `trashcan/.venv`、安裝依賴並在該 RPi 的 `~/.smartwaste/` 產生 `private.key`、`bin02.csr`、`AmazonRootCA1.pem`。私鑰只留在該 RPi；公開 CSR 可上傳 CloudShell。CloudShell 請使用新版 `cloud/setup_bin.py --device bin02 --csr bin02.csr`，取得 `bin02.crt` 後傳到 RPi 的 `~/.smartwaste/device.crt`。詳細步驟見 [Cloud 手冊](../cloud/README.md)。
 
-燒錄同一份 [ultrasonic_bin.ino](arduino/ultrasonic_bin/ultrasonic_bin.ino) 到第二台的 Arduino，測量這台桶**自己**的關閉空桶與打開後地面距離，再以 `--device bin02 --empty E --floor F` 啟動 bridge。不可直接沿用 bin01 的實測值。第一台 bin01 曾實測打開後 14.9 cm，使用 `--empty 13 --floor 14.9` 完成倒桶；初始假設 26 cm 對第一台不適用。
+燒錄同一份 [ultrasonic_bin.ino](arduino/ultrasonic_bin/ultrasonic_bin.ino) 到第二台的 Arduino。2026-12-20 bin02 以 `--device bin02 --empty 12 --floor 16`（門檻 14 cm）成功完成倒桶，關閉時約讀到 12.1–12.2 cm；重啟 bridge 時必須明寫這些參數，因程式預設仍為 13/26 cm。當次測試未保存打開後的精確距離序列，若環境改變應重新量測並調整。不可直接沿用 bin01 的實測值。第一台 bin01 使用 `--empty 13 --floor 14.9` 完成倒桶，初始假設 26 cm 對第一台不適用。
 
 ## 底板倒桶（新版）
 

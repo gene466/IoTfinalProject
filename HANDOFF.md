@@ -84,4 +84,6 @@ cloud 核對目前任務與目標桶後，下達 `{"command":"empty","task_id":"
 
 2026-12-20 第一台 bin01 實測：底板打開後超聲波穩定讀到 14.9 cm，原假設 26 cm 會使流程在 20 秒後回報 `empty_timeout`。以 `--empty 13 --floor 14.9` 重跑後，cloud 任務記錄 `dump_state=completed`，模擬車回報運輸完成後任務 `status=completed`。這個實測值尚未改成程式預設值；重啟第一台 bridge 時必須明寫 `--floor 14.9`。
 
-第二台垃圾桶固定使用 `bin02`，與 bin01 共用雪梨 `smartwaste` 堆疊，不要另建堆疊，也不要共用 bin01 憑證或 MQTT client ID。第二台 RPi 為 `b12901058@192.168.50.123`（主機名稱 ESPNSE），repo 在 `~/Downloads/IoTfinalProject`，Arduino Uno 在 `/dev/ttyACM0`。已準備 `trashcan/.venv`，5 個垃圾桶單元測試通過；私鑰與 `bin02.csr` 在該 RPi `~/.smartwaste/`，公開 CSR 的筆電副本在本機專用 `.local_codex/bin02.csr`。CloudShell 使用新版 `cloud/setup_bin.py --device bin02 --csr bin02.csr` 取得獨立憑證。第二台需自行量測關閉空桶與打開後地面距離後再啟動 bridge。
+第二台垃圾桶固定使用 `bin02`，與 bin01 共用雪梨 `smartwaste` 堆疊，不要另建堆疊，也不要共用 bin01 憑證或 MQTT client ID。第二台 RPi 為 `b12901058@192.168.50.123`（主機名稱 ESPNSE），repo 在 `~/Downloads/IoTfinalProject`，Arduino Uno 在 `/dev/ttyACM0`。已準備 `trashcan/.venv`，5 個垃圾桶單元測試通過；私鑰與 `bin02.csr` 在該 RPi `~/.smartwaste/`，公開 CSR 的筆電副本在本機專用 `.local_codex/bin02.csr`。CloudShell 使用新版 `cloud/setup_bin.py --device bin02 --csr bin02.csr` 取得獨立憑證。第二台的距離設定見下方實測紀錄，不可照搬 bin01 的參數。
+
+2026-12-20 bin02 已取得獨立 IoT 憑證並成功連線。RPi bridge 使用 `--device bin02 --empty 12 --floor 16`（判定中點 14 cm）發送 `smartwaste/bins/bin02/status`，IoT Core 可看到約 12.1–12.2 cm 的關閉讀值。模擬車的任務 `db3ac8614263a49f258c4a8f67051845a948cb6cd6de923ec5f2c1d86ec842be` 在 cloud 記錄 `dump_state=completed`、`status=completed`，證明 bin02 的倒桶回報與模擬運輸流程跑通。`--floor 16` 仍是執行參數，不是程式預設；重啟第二台 bridge 時必須明寫。這筆成功紀錄證明感測器跨過 14 cm 判定門檻，並未另外保存打開時的精確距離序列。
