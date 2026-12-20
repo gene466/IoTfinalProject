@@ -1,7 +1,9 @@
 """Post-reverse actions with a simulated 10 FPS camera and drive."""
 
-from contextlib import nullcontext, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stdout
 from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -43,6 +45,25 @@ def simulate(car, action, duration=5, **options):
     with patch(clock + ".monotonic", lambda: car.frame / 10), \
             patch(clock + ".monotonic_ns", lambda: car.frame * 100_000_000):
         return action(*args, drive=car, panel=car, report=lambda _: None, **options)
+
+
+def run_cli(car, args):
+    """Use the same camera, drive and 10 FPS clock across every stage."""
+    with ExitStack() as stack:
+        stack.enter_context(patch("sys.argv", args))
+        stack.enter_context(patch("builtins.input", return_value=""))
+        stack.enter_context(patch("main.sleep"))
+        for device in ("navigation.camera.capture.CameraCapture", "main.DriveController",
+                       "navigation.safety.DriveWatchdog"):
+            stack.enter_context(patch(device, return_value=nullcontext(car)))
+        for module in ("navigation.navigator", "navigation.reverse", "navigation.after_y"):
+            stack.enter_context(patch(module + ".monotonic", lambda: car.frame / 10))
+            stack.enter_context(patch(module + ".monotonic_ns", lambda: car.frame * 100_000_000))
+        if args[1] == "reverse-to-y":
+            stack.enter_context(patch("navigation.reverse.load_route"))
+            stack.enter_context(patch("navigation.reverse.ReturnPath", return_value=approach()))
+        log = stack.enter_context(redirect_stdout(StringIO()))
+        return main.main(), log.getvalue()
 
 
 class AfterYTests(unittest.TestCase):
@@ -306,41 +327,115 @@ class AfterYTests(unittest.TestCase):
                 self.assertEqual(main.main(), 0 if status == "returned_to_y" else 1)
                 self.assertEqual(run.called, called)
 
-    def test_full_command_from_stem_to_left_and_back_then_each_action(self):
-        for action, ending, reason in (
-                ("left", [fork(160), fork(220)] + [tape()] * 4 + [tape(180)], "short_line"),
-                ("center", [trident(160), trident(220)] + [tape()] * 4 + [tape(180)], "short_line"),
-                ("right", [fork(160), fork(220)] + [tape()] * 4 + [tape(180)], "short_line"),
-                ("home", [fork(160), fork(80)] + [tape()] * 9, "start_estimated")):
-            junction = trident if action == "center" else fork
-            images = ([tape()] * 4 + [junction(135), junction(220)] + [tape()] * 4
-                      + [tape(180), tape(), junction(210)] + ending)
+    def test_positioning_needs_three_consecutive_straight_frames_after_the_fork(self):
+        stem = [tape()] * 4
+        displaced = tape(center=170, end=170)
+        images = stem + [trident(210), tape(), tape(), displaced] + [tape()] * 3
+        car = Run(images)
+        result = simulate(car, enter_center_branch, stop_on_center=True)
+        self.assertEqual(result.reason, "center_aligned")
+        self.assertEqual(result.frames, len(images))
+        self.assertTrue(car.stopped)
+        self.assertIsNone(car.samples[-1]["steering_degrees"])
+
+    def test_positioning_stops_if_center_is_too_short_or_times_out(self):
+        for duration, ending, reason in ((5, tape(180), "center_not_aligned"),
+                                         (0.35, tape(), "branch_timeout")):
+            car = Run([trident(210), tape(), tape(), ending])
+            result = simulate(car, enter_center_branch, duration, stop_on_center=True)
+            self.assertEqual(result.reason, reason)
+            self.assertTrue(car.stopped)
+
+    def test_second_reverse_requires_trident_and_never_replays_outbound_arm(self):
+        from navigation.reverse import reverse_to_y
+
+        blank = np.full_like(tape(), 225)
+        for images, duration, reason in (([blank], 5, "no_candidate"),
+                                         ([fork(220)] + [tape()] * 7, 5, "trident_not_found"),
+                                         ([tape()] * 3, 0.25, "reverse_timeout"),
+                                         ([tape(), fork(220), trident(200)], 5, "returned_to_y")):
             car = Run(images)
-            outbound = "center" if action == "center" else "left"
+            path = approach()
+            with self.subTest(reason=reason), patch.object(path, "at", side_effect=AssertionError), \
+                    patch("navigation.reverse.monotonic", lambda: car.frame / 10), \
+                    patch("navigation.reverse.monotonic_ns", lambda: car.frame * 100_000_000):
+                result = reverse_to_y(car, ReverseDetector(), path, "center", duration,
+                                      from_center=True, drive=car, panel=car, report=lambda _: None)
+                self.assertEqual(result.reason, reason)
+                self.assertTrue(car.stopped)
+                self.assertTrue(all(t == -0.12 for t, _ in car.commands))
+                if reason == "returned_to_y":
+                    np.testing.assert_array_equal(result.junction_image, images[-1])
+                    self.assertEqual(car.samples[1]["reverse_phase"], "seek_trident")
+                elif reason == "no_candidate":
+                    self.assertFalse(car.commands)
+
+    def test_recorded_route_uses_new_junction_and_separate_debug_directories(self):
+        first, second = trident(210, 155), trident(210)
+        car = Run([first, trident(220)] + [tape()] * 4 + [second])
+        with TemporaryDirectory() as directory:
+            args = ["main.py", "reverse-to-y", "--branch", "right", "--route", "recording",
+                    "--after-y", "left", "--debug-dir", directory]
+            with patch("navigation.after_y.enter_left_branch") as enter:
+                enter.return_value = FollowResult("short_line", 1, 0.1)
+                status, log = run_cli(car, args)
+                self.assertEqual(status, 0, log)
+                np.testing.assert_array_equal(enter.call_args.kwargs["junction_image"], second)
+                self.assertIsNone(enter.call_args.kwargs["drive"])
+                for stage in ("reverse", "after_y/center", "after_y/reverse"):
+                    self.assertTrue((Path(directory) / stage / "results.jsonl").is_file())
+
+    def test_failed_positioning_or_second_reverse_stops_before_destination(self):
+        blank = np.full_like(tape(), 225)
+        for target, ending, reason in (
+                ("right", [tape(), tape(180)], "center_not_aligned"),
+                ("home", [tape()] * 3 + [blank], "no_candidate"),
+                ("right", [tape()] * 3 + [fork(220)] * 8, "trident_not_found")):
+            car = Run([trident(210), trident(220)] + ending)
+            args = ["main.py", "reverse-to-y", "--branch", "left", "--route", "recording",
+                    "--after-y", target, "--drive"]
+            with self.subTest(target=target, reason=reason), \
+                    patch("navigation.after_y.enter_right_branch") as enter, \
+                    patch("navigation.after_y.reverse_to_start") as home:
+                status, log = run_cli(car, args)
+                self.assertEqual(status, 1, log)
+                self.assertIn(f"ended: {reason}", log)
+                self.assertTrue(car.stopped)
+                enter.assert_not_called()
+                home.assert_not_called()
+
+    def test_full_command_returns_via_center_for_each_destination(self):
+        arm = [trident(160), trident(220)] + [tape()] * 4 + [tape(180)]
+        home = [trident(160), trident(110), fork(80)] + [tape()] * 9
+        for outbound, action in (("right", "left"), ("left", "right"), ("left", "left"),
+                                 ("left", "center"), ("center", "home")):
+            images = [tape()] * 4 + arm + [tape(), trident(210)]
+            if action != "center":
+                images += [trident(180), trident(220)] + [tape()] * 3
+                images += [tape(), fork(220), trident(210)]
+            images += home if action == "home" else arm
+            car = Run(images)
             args = ["main.py", "follow-line", "--branch", outbound, "--return-to-y",
                     "--after-y", action, "--drive"]
             if action == "center":
                 args.extend(["--duration", "60"])
-            def now_ns():
-                return car.frame * 100_000_000
-
-            with patch("sys.argv", args), patch("builtins.input", return_value=""), \
-                    patch("navigation.camera.capture.CameraCapture", return_value=nullcontext(car)), \
-                    patch("main.DriveController", return_value=nullcontext(car)), \
-                    patch("navigation.safety.DriveWatchdog", return_value=nullcontext(car)), \
-                    patch("navigation.navigator.monotonic_ns", now_ns), \
-                    patch("navigation.reverse.monotonic_ns", now_ns), \
-                    patch("navigation.after_y.monotonic_ns", now_ns), redirect_stdout(StringIO()) as log:
-                self.assertEqual(main.main(), 0)
-                self.assertIn(reason, log.getvalue())
+            with self.subTest(outbound=outbound, action=action):
+                status, log = run_cli(car, args)
+                self.assertEqual(status, 0, log)
+                self.assertIn("start_estimated" if action == "home" else "short_line", log)
                 self.assertTrue(car.stopped)
                 self.assertLess(car.commands[10][0], 0)
                 throttle, steering = car.commands[11]
+                self.assertGreater(throttle, 0)
+                self.assertAlmostEqual(steering, 0, delta=1)
+                if action == "center":
+                    self.assertTrue(all(t > 0 for t, _ in car.commands[11:]))
+                    continue
+                self.assertTrue(all(t > 0 for t, _ in car.commands[11:15]))
+                self.assertAlmostEqual(car.commands[15][1], 0, delta=1)
+                self.assertEqual([t for t, _ in car.commands[15:17]], [-0.15, -0.15])
                 if action == "home":
-                    self.assertLess(throttle, 0)
+                    self.assertTrue(all(t < 0 for t, _ in car.commands[17:]))
                 else:
-                    self.assertGreater(throttle, 0)
-                    if action == "center":
-                        self.assertAlmostEqual(steering, 0, delta=1)
-                    else:
-                        self.assertGreater(steering * (-1 if action == "left" else 1), 0)
+                    self.assertGreater(car.commands[17][0], 0)
+                    self.assertGreater(car.commands[17][1] * (-1 if action == "left" else 1), 0)

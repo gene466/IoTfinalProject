@@ -62,7 +62,7 @@ async function show(index) {
   el('position').textContent = (index+1) + ' / ' + (+seek.max+1)
   const d = info.detection
   const phases = {endpoint:'終點直退尋線', acquire:'起步尋線', replay:'軌跡回放', assist:'視覺輔助',
-                  track:'倒車循跡', arrived:'已看到 Y 字路口',
+                  track:'倒車循跡', seek_trident:'尋找三叉戟', arrived:'已看到路口',
                   seek_stem:'尋找主幹', align_stem:'沿主幹回正', back_to_start:'倒回起點',
                   edge_replay:'邊緣修正', stop:'停止'}
   const fork = {approach:'接近路口', rejoin:'靠近交會點', seek_arm:'尋找支線', track_arm:'追蹤斜支線',
@@ -70,8 +70,10 @@ async function show(index) {
   const recovery = {partial:'側邊追蹤', fragment:'全圖尋線', hold:'短暫出框'}
   el('phase').textContent = info.reverse ? '回程 · ' + phases[info.reverse_phase] :
     recovery[info.edge_recovery] || (info.edge_strength > 0 ? '邊緣修正' : (info.branch && fork[info.fork_phase]) || '去程')
-  if (info.after_y && !info.reverse)
-    el('phase').textContent = (info.after_y === 'left' ? '左岔' : '右岔') + ' · ' + el('phase').textContent
+  if (info.after_y && info.after_y !== 'home') {
+    const arms = { left:'左岔', center:'中線', right:'右岔' }
+    el('phase').textContent = arms[info.after_y] + ' · ' + el('phase').textContent
+  }
   el('reason').textContent = d.reason
   el('near').textContent = d.near_visible ? '是' : '否'
   el('threshold').textContent = d.threshold

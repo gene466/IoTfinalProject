@@ -6,7 +6,7 @@
 
 ## 倒車回 Y 字路口
 
-在循線指令加入 `--return-to-y` 可於去程停止後倒車，前鏡頭看到三叉戟或 Y 字路口就停車。也可用 `reverse-to-y` 讀取之前的面板紀錄。兩種指令都支援 `--after-y left`、`--after-y center`、`--after-y right` 和 `--after-y home`，用於在路口選擇左、中、右支線或沿主幹倒回估計起點。請先閱讀 [倒車操作、後續動作與限制](docs/reverse_to_y.md)。
+在循線指令加入 `--return-to-y` 可於去程停止後倒車，前鏡頭看到三叉戟或 Y 字路口就停車。也可用 `reverse-to-y` 讀取之前的面板紀錄。兩種指令加上 `--after-y` 後都會先進入中間支線。`center` 直接沿中線前進，`left`、`right` 和 `home` 則在中線對正後倒車，重新看見三叉戟才進入指定支線或沿主幹倒回估計起點。請先閱讀 [倒車操作、後續動作與限制](docs/reverse_to_y.md)。
 
 ## 即時監看與錄影
 

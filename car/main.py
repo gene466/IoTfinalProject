@@ -8,22 +8,51 @@ from time import sleep
 
 from navigation.actuators import DriveController
 
+DIRECTION_CHANGE_PAUSE = 0.3
+
 
 def run_after_y(args, camera, path, drive, panel, junction_image=None):
     from navigation.after_y import (enter_center_branch, enter_left_branch,
                                     enter_right_branch, reverse_to_start)
+    from navigation.navigator import FollowResult
+    from navigation.reverse import ReverseDetector, reverse_to_y
 
+    target = args.after_y
+    debug = args.debug_dir / "after_y" if args.debug_dir else None
+    common = dict(drive=drive, panel=panel)
+    forward = dict(throttle=args.throttle, kp=args.kp, left_turn_scale=args.left_turn_scale)
+    if target == "home" and not path.stem_seconds:
+        # Fail before moving if there is no outbound distance estimate.
+        return FollowResult("missing_stem_route", 0, 0.0)
     if drive is not None:
-        input(f"Stopped at the junction. Check clearance for {args.after_y}. "
+        plan = "Enter center"
+        if target != "center":
+            final = "reverse home" if target == "home" else f"enter {target}"
+            plan += f", reverse to the trident, then {final}"
+        input(f"Stopped at the junction. {plan}. Check front and rear clearance. "
               "Press Enter to continue or Ctrl+C to cancel: ")
-    options = dict(drive=drive, panel=panel,
-                   debug_dir=args.debug_dir / "after_y" if args.debug_dir else None)
-    if args.after_y == "home":
-        return reverse_to_start(camera, path, args.duration, **options)
-    enter = {"left": enter_left_branch, "center": enter_center_branch,
-             "right": enter_right_branch}[args.after_y]
-    return enter(camera, args.duration, throttle=args.throttle, kp=args.kp,
-                 left_turn_scale=args.left_turn_scale, junction_image=junction_image, **options)
+    center = enter_center_branch(
+        camera, args.duration, junction_image=junction_image, stop_on_center=target != "center",
+        debug_dir=debug / "center" if debug and target != "center" else debug, **forward, **common)
+    if target == "center" or center.reason != "center_aligned":
+        return center
+
+    print("Center aligned. Reversing to the trident.")
+    if drive is not None:
+        sleep(DIRECTION_CHANGE_PAUSE)
+    returned = reverse_to_y(camera, ReverseDetector(), path, "center", args.duration,
+                            from_center=True, debug_dir=debug / "reverse" if debug else None,
+                            **common)
+    if returned.reason != "returned_to_y":
+        return returned
+    if target == "home":
+        return reverse_to_start(camera, path, args.duration, debug_dir=debug, **common)
+    print(f"Trident found. Entering {target}.")
+    if drive is not None:
+        sleep(DIRECTION_CHANGE_PAUSE)
+    enter = {"left": enter_left_branch, "right": enter_right_branch}[target]
+    return enter(camera, args.duration, junction_image=returned.junction_image,
+                 debug_dir=debug, **forward, **common)
 
 
 def follow_line_command(args) -> int:
@@ -114,7 +143,7 @@ def main() -> int:
     common.add_argument("--duration", type=float,
                         help="optional time limit per stage in seconds (default: unlimited)")
     common.add_argument("--after-y", choices=("left", "center", "right", "home"),
-                        help="after returning to the junction, enter an arm or reverse along the stem")
+                        help="enter center first, then reverse to the trident for left, right or home")
     common.add_argument("--left-turn-scale", type=float, default=1.15,
                         help="left fork entry multiplier only (0.8 to 1.5, default 1.15)")
     common.add_argument("--throttle", type=float, default=0.10,

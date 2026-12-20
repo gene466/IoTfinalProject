@@ -1,6 +1,6 @@
 # 倒車直到前鏡頭看見 Y 字路口
 
-倒車先回放去程軌跡，回放結束後直接切換到黑線循跡（`track`），此階段油門固定為 -0.15。回程任何階段只要辨識出 Y 字分叉（`y_junction`），就立刻停車並顯示 `arrived`。不要求主幹已入鏡或車身已對正。鏡頭在車頭，看到分叉不代表車輪已到交會點。預設停在這裡。
+第一次倒車先回放去程軌跡，回放結束後直接切換到黑線循跡（`track`），此階段油門固定為 -0.15。這趟倒車只要辨識出 Y 字分叉（`y_junction`），就立刻停車並顯示 `arrived`。不要求主幹已入鏡或車身已對正。鏡頭在車頭，看到分叉不代表車輪已到交會點。未指定 `--after-y` 時停在這裡。
 
 ## 第一次測試
 
@@ -33,20 +33,28 @@ python main.py reverse-to-y --branch right --route data/panel/20261219-185307-82
 
 ## 倒車停在 Y 之後
 
-`--branch` 指去程走的支線，`--after-y` 指倒回路口之後要做的動作。兩者可獨立指定。以下示範去程走右岔，倒回 Y 再走左岔。先在 `car/` 執行相機測試，手動移動相機模擬行程。實車才加上 `--drive`。
+`--branch` 指去程走的支線，`--after-y` 指倒回路口之後的目的地。以下示範去程走右岔，倒回路口，前進中線定位，再倒到看見三叉戟，最後走左岔。先在 `car/` 執行相機測試，手動移動相機模擬行程。實車才加上 `--drive`。
 
 ```bash
 python main.py follow-line --branch right --return-to-y --after-y left --kp 30 --throttle 0.10 --panel
 ```
 
-| 參數 | `navigation.after_y` 函式 | 動作 |
-| --- | --- | --- |
-| `--after-y left` | `enter_left_branch(camera, duration, **options)` | 前進左岔並循線 |
-| `--after-y center` | `enter_center_branch(camera, duration, **options)` | 前進三叉戟中線並循線 |
-| `--after-y right` | `enter_right_branch(camera, duration, **options)` | 前進右岔並循線 |
-| `--after-y home` | `reverse_to_start(camera, path, duration, **options)` | 沿主幹倒車至估計起點，`path` 沿用本趟 `ReturnPath` |
+| 參數 | 第一次倒回路口後的路線 |
+| --- | --- |
+| `--after-y center` | 進入中線並繼續循線，不再倒車 |
+| `--after-y left` | 進中線對正 → 倒回三叉戟 → 走左岔 |
+| `--after-y right` | 進中線對正 → 倒回三叉戟 → 走右岔 |
+| `--after-y home` | 進中線對正 → 倒回三叉戟 → 沿主幹倒回估計起點 |
 
-使用舊紀錄時，同樣可在 `reverse-to-y` 加上 `--after-y home` 等參數。只有倒車停止原因為 `returned_to_y` 才接續。實車在路口停車後會再等一次 Enter。確認前後淨空、車身未搬動再繼續。接著往前時會用倒車停下那一幀的路口幾何協助接上當下影像，再用前一幀目標線的位置及角度從可見膠帶中接續追蹤。面板紀錄欄位為 `after_y`，除錯影格存於 `--debug-dir` 下的 `after_y/`。
+使用舊紀錄時，同樣可在 `reverse-to-y` 加上 `--after-y home` 等參數。只有第一次倒車停止原因為 `returned_to_y` 才接續。實車會在此等一次 Enter。確認中線、後方和目的地路徑淨空，車身未搬動再繼續。**按下 Enter 後會自動執行整段路線**，中途切換前進與倒車時先停 0.3 秒。即使目的地與去程相同，也先進中線。
+
+### 中線定位與第二次倒車
+
+1. 使用第一次倒車停下時的路口影像協助接上中線。若目的地為 `center`，繼續循線到原本的停車條件。其餘目的地需在進入中線後連續三幀看到近端單線，位置偏移絕對值不超過 0.25，方向角在 ±10° 內，就停車準備倒退。若尚未對正就已到短線停車點，回報 `center_not_aligned`。
+2. 第二次倒車直接用當下的中線位置與角度修正，油門大小取 `--reverse-throttle` 與 0.15 中較小者。起步時失線就停車。只看到近端 V 字時，最多再找 0.5 秒（`seek_trident`），仍未看到完整三岔就以 `trident_not_found` 停車。中線定位和第二次倒車各自最多 15 秒，若指定更短的 `--duration` 就採用較短時限。
+3. 看見三條支線後停車。去左、右岔時使用這次的路口影像重新選路。回家時沿用原始去程的主幹紀錄，中線定位的時間不計入回家距離。任何一段失敗都不再啟動下一段。
+
+面板的 `after_y` 欄位記錄當下支線，第二次倒車會同時標記 `after_y=center` 和 `reverse=true`。指定 `--debug-dir` 時，中線定位與第二次倒車的影格分別存入 `after_y/center/` 和 `after_y/reverse/`，最終動作存入 `after_y/`。
 
 ### 前進左、中、右支線
 
@@ -73,7 +81,7 @@ python main.py follow-line --branch right --return-to-y --after-y left --kp 30 -
 
 去程第一次看見 Y 之前的每段時間乘以該段油門，再加總並乘以 1.2 和 `--reverse-time-scale`，除以主幹倒車油門大小，得到預估秒數。倒回時從 Y 退出視野、只剩連續主幹的第一幀開始計時。停止原因 `start_estimated` 代表估計時間已到，車輪打滑、鏡頭位置與速度變化都會影響落點。如果去程一開始就看到 Y，缺少主幹紀錄，會回報 `missing_stem_route` 並保持停車。
 
-三個動作已用合成影格做離線測試，實車的回正幅度與停車位置仍待驗證。
+上述路線已用合成影格做離線測試，實車的回正幅度與停車位置仍待驗證。
 
 ## 終點直退尋線
 

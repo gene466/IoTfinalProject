@@ -132,13 +132,17 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
                 drive=None, report=print, debug_dir: Path | None = None,
                 corner_line_loss_seconds: float = CORNER_LINE_LOSS_SECONDS,
                 branch: str | None = None, panel=None, left_turn_scale: float = 1.15,
-                route=None, from_y: bool = False, junction_image=None) -> FollowResult:
+                route=None, from_y: bool = False, junction_image=None,
+                stop_on_center: bool = False) -> FollowResult:
     """Follow tape with bounded edge recovery on a requested branch."""
     if from_y and branch not in ("left", "center", "right"):
         raise ValueError("Starting from a junction requires an outgoing branch")
     duration = float("inf") if duration is None else duration
     maintain_branch = from_y or branch == "center"
     center_entry = from_y and branch == "center"
+    if stop_on_center and not center_entry:
+        raise ValueError("Center alignment requires entering center from the junction")
+    center_frames = 0
     side = {"left": -1, "center": 0, "right": 1}.get(branch, 0)
     started = monotonic()
     frames = 0
@@ -175,7 +179,7 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
 
     def duration_result():
         reason = "duration_complete"
-        if from_y and not phase.low_gain:
+        if stop_on_center or (from_y and not phase.low_gain):
             reason = "branch_timeout"
         return FollowResult(reason, frames, monotonic() - started)
 
@@ -319,7 +323,7 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
             # A visible fork refreshes line visibility even on a stationary car.
             # Bound entry independently of the overall run and camera watchdog.
             if entry_pending:
-                if phase is ForkPhase.ALIGNED:
+                if phase is ForkPhase.ALIGNED and not stop_on_center:
                     entry_pending = False
                 elif now - started >= ENTRY_LIMIT_SECONDS:
                     return FollowResult("branch_timeout", frames, now - started)
@@ -509,7 +513,8 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
                             and detection.bbox[3] <= frame.height * 0.46
                             and abs(detection.offset) < 0.35
                             and abs(detection.path_heading_degrees) <= 15):
-                        return FollowResult("short_line", frames, monotonic() - started)
+                        reason = "center_not_aligned" if stop_on_center else "short_line"
+                        return FollowResult(reason, frames, monotonic() - started)
                 virtual_line_offset = getattr(detection, "path_offset", None)
                 if virtual_line_offset is None:
                     if branch is not None and detection.reason != "line":
@@ -585,6 +590,18 @@ def follow_line(camera, detector, controller, duration: float | None, throttle: 
                     turn_throttle = min(throttle, BRANCH_THROTTLE_LIMIT)
                     turn_fraction = min(1.0, abs(steering) / 20.0)
                     commanded_throttle -= (throttle - turn_throttle) * turn_fraction
+            if stop_on_center:
+                # A straight stem during rejoin, or a tracked stripe with other
+                # arms still alongside it, is not a place to reverse direction.
+                straight = (phase in (ForkPhase.SETTLE, ForkPhase.VERIFY, ForkPhase.ALIGNED)
+                            and detection.reason == "line" and detection.near_visible
+                            and abs(detection.offset) <= 0.25
+                            and abs(detection.path_heading_degrees) <= ALIGNMENT_DEGREES)
+                center_frames = center_frames + 1 if straight else 0
+                if center_frames >= 3:
+                    if sample is not None:
+                        sample["fork_phase"] = "aligned"
+                    return FollowResult("center_aligned", frames, now - started)
             if (maintain_branch and phase not in (ForkPhase.APPROACH, ForkPhase.REJOIN)
                     and not fork_visible and detection.found and detection.near_visible
                     and detection.path_line is not None

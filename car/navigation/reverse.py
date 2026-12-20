@@ -9,12 +9,14 @@ from time import monotonic, monotonic_ns
 from navigation.actuators.drive import STEERING_LIMIT_DEGREES
 from navigation.camera.line_detector import LineDetector, DetectorConfig
 from navigation.edge import EdgeTracker
-from navigation.navigator import FollowResult, MAX_FRAME_AGE_SECONDS, RouteStep, _write_debug_frames
+from navigation.navigator import (ENTRY_LIMIT_SECONDS, FollowResult, MAX_FRAME_AGE_SECONDS,
+                                  RouteStep, _write_debug_frames, recovery_steering)
 
 
 # The forward-facing camera may see only floor just beyond the tape end.
 STARTUP_REPLAY_SECONDS = 0.5
 ENDPOINT_ACQUIRE_SECONDS = 1.25
+TRIDENT_SEARCH_SECONDS = 0.5
 REVERSE_TO_FORWARD = 0.18 / 0.15
 EDGE_STEERING = 10.0
 TRACK_THROTTLE = 0.15
@@ -100,11 +102,18 @@ def reverse_feedback(offset, heading):
 
 
 def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=None,
-                 debug_dir=None, report=print, acquire_seconds=ENDPOINT_ACQUIRE_SECONDS):
+                 debug_dir=None, report=print, acquire_seconds=ENDPOINT_ACQUIRE_SECONDS,
+                 *, from_center=False):
     """Stop on a visible Y junction, loss of vision, or a bounded timeout."""
     if not 0 <= acquire_seconds <= 2:
         raise ValueError("Invalid endpoint acquisition time")
     duration = float("inf") if duration is None else duration
+    if from_center:
+        if branch != "center":
+            raise ValueError("Center alignment must reverse along the center branch")
+        duration = min(duration, ENTRY_LIMIT_SECONDS)
+    throttle_limit = path.stem_throttle if from_center else path.throttle
+    partial_fork_at = None
     started = monotonic()
     edges = EdgeTracker()
     first_motion = None
@@ -136,15 +145,17 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
             # Latch acquisition. Later loss cannot restart the grace period.
             if visible_frames >= 2 or d.reason == "y_junction":
                 acquired = True
-            if frames == 1 and path.straight_end and d.reason == "no_candidate":
+            if not from_center and frames == 1 and path.straight_end and d.reason == "no_candidate":
                 seeking_endpoint = True
                 acquire_limit = acquire_seconds
             # Only start the recorded route after reaching the last camera
             # position that had tape. A single noisy frame cannot start it.
-            if replay_start is None and (not seeking_endpoint or acquired):
+            if not from_center and replay_start is None and (not seeking_endpoint or acquired):
                 replay_start = now
             replay_elapsed = 0.0 if replay_start is None else now - replay_start
-            step = path.at(replay_elapsed)
+            # The outbound replay belongs to the original arm. From the
+            # aligned middle stripe, use live reverse feedback immediately.
+            step = None if from_center else path.at(replay_elapsed)
             if not 0 <= age <= MAX_FRAME_AGE_SECONDS:
                 stop = "stale_frame"
             elif now - started >= duration:
@@ -155,6 +166,19 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                 phase = "endpoint"
                 steering = 0.0
                 throttle = -path.throttle
+            elif partial_fork_at is not None and now - partial_fork_at >= TRIDENT_SEARCH_SECONDS:
+                stop = "trident_not_found"
+            elif from_center and d.reason == "y_junction" and len(d.arms) != 3:
+                # A clipped prong can make the trident look like a V briefly.
+                # Never dispatch the next action on this partial view.
+                if partial_fork_at is None:
+                    partial_fork_at = now
+                if not d.near_visible:
+                    stop = "trident_not_found"
+                else:
+                    phase = "seek_trident"
+                    steering = -recovery_steering(d.junction_offset)
+                    throttle = -throttle_limit
             elif d.found and d.reason == "y_junction":
                 phase = "arrived"
                 stop = "returned_to_y"
@@ -165,7 +189,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                     # replay ended. EdgeTracker bounds this by PARTIAL_SECONDS.
                     phase = "edge_replay"
                     steering = -edge.side * EDGE_STEERING
-                    throttle = -path.throttle
+                    throttle = -throttle_limit
                 elif (acquired and edge.recovery == "hold"
                       and step is not None and not step.junction):
                     phase = "edge_replay"
@@ -173,7 +197,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                     throttle = -path.throttle
                 elif edges.recovering:
                     stop = "edge_lost"
-                elif acquired or d.reason != "no_candidate":
+                elif from_center or acquired or d.reason != "no_candidate":
                     stop = d.reason
                 elif step is None:
                     stop = "route_exhausted"
@@ -204,7 +228,7 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                     target = -edge.side * EDGE_STEERING
                     if edge.side * (steering - target) > 0:
                         steering += edge.strength * (target - steering)
-                throttle = -TRACK_THROTTLE if phase == "track" else -path.throttle
+                throttle = -TRACK_THROTTLE if phase == "track" and not from_center else -throttle_limit
 
             if steering is not None:
                 steering = max(-STEERING_LIMIT_DEGREES, min(STEERING_LIMIT_DEGREES, steering))
@@ -226,6 +250,8 @@ def reverse_to_y(camera, detector, path, branch, duration, drive=None, panel=Non
                           replay_elapsed=replay_elapsed, motion_elapsed=elapsed,
                           replay_steering=step.steering if step and phase != "endpoint" else None,
                           correction_degrees=correction)
+            if from_center:
+                sample["after_y"] = "center"
             if panel is not None:
                 panel.submit(frame.received_at_ns, sample)
             if debug_dir is not None:

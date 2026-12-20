@@ -14,7 +14,7 @@ from navigation.reverse import ReturnPath, reverse_feedback
 
 def _enter_branch(camera, branch, duration, *, throttle=0.10, kp=30.0,
                   left_turn_scale=1.15, drive=None, panel=None, debug_dir=None,
-                  report=print, junction_image=None):
+                  report=print, junction_image=None, stop_on_center=False):
     if duration is not None and (not isfinite(duration) or duration <= 0):
         raise ValueError("Invalid branch duration")
     if not 0.09 <= throttle <= 0.15 or not 0 < kp <= 60:
@@ -25,7 +25,8 @@ def _enter_branch(camera, branch, duration, *, throttle=0.10, kp=30.0,
     controller = SteeringController(kp=kp, kd=kp * 0.02)
     return follow_line(camera, detector, controller, duration, throttle, branch=branch,
                        from_y=True, drive=drive, panel=panel, debug_dir=debug_dir,
-                       left_turn_scale=left_turn_scale, report=report, junction_image=junction_image)
+                       left_turn_scale=left_turn_scale, report=report, junction_image=junction_image,
+                       stop_on_center=stop_on_center)
 
 
 def enter_left_branch(camera, duration, **options) -> FollowResult:
