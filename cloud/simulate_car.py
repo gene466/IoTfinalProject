@@ -11,7 +11,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--task-id", help="required except for idle")
     parser.add_argument("--bin-id", choices=["bin01", "bin02"], required=True)
-    parser.add_argument("--event", choices=["idle", "arrive", "completed", "failed"], required=True)
+    parser.add_argument("--event", choices=["idle", "docked", "center-arrived",
+                                            "arrive", "completed", "failed"], required=True)
     args = parser.parse_args()
     if args.event != "idle" and not args.task_id:
         parser.error("--task-id is required for task events")
@@ -24,7 +25,8 @@ def main():
                        payload=json.dumps(payload).encode())
         print(json.dumps(payload))
         return
-    states = {"arrive": ("accepted", "in_progress", "docked"),
+    states = {"docked": ("docked",), "center-arrived": ("center_arrived",),
+              "arrive": ("accepted", "in_progress", "docked"),
               "completed": ("completed",), "failed": ("failed",)}[args.event]
     for status in states:
         payload = dict(device_id="car01", task_id=args.task_id, target=args.bin_id,

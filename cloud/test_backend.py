@@ -36,6 +36,15 @@ class BackendTests(unittest.TestCase):
             "pathParameters": {"task_id": task_id, "bin_id": bin_id}}, None)
         return response["statusCode"], json.loads(response["body"])
 
+    def finish_unload(self, task_id, bin_id, arrival=10, result_at=11):
+        self.send("tasks/events", b.CAR, arrival, task_id=task_id,
+                  target=bin_id, status="center_arrived")
+        self.assertEqual(self.publish.call_args.args[0]["command"], "unload")
+        self.send("car/car01/unload/status", "car01-dumper", result_at,
+                  task_id=task_id, command_id=task_id, target=bin_id,
+                  result="completed")
+        self.assertEqual(self.publish.call_args.args[0]["command"], "unload_complete")
+
     def test_distance(self):
         self.send("bins/bin01/status", "bin01", 1, fill_level=80, distance_cm=11.2)
         state = self.api("GET /bins")[1]["bins"][0]
@@ -72,7 +81,9 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(b.read(tid, b.TASKS)["dump_state"], "completed")
         self.assertEqual(self.publish.call_args.args[0]["command"], "center")
         self.send("tasks/events", b.CAR, 10, task_id=tid, status="completed")
-        self.send("tasks/events", b.CAR, 11, task_id=tid, status="accepted")
+        self.assertEqual(b.read(tid, b.TASKS)["status"], "in_progress")
+        self.finish_unload(tid, "bin01", arrival=11, result_at=12)
+        self.send("tasks/events", b.CAR, 13, task_id=tid, status="accepted")
         self.assertIsNone(self.api("GET /vehicle")[1]["task_id"])
         self.assertEqual(self.api("GET /tasks/{task_id}", task_id=tid)[1]["status"], "completed")
 
@@ -101,6 +112,46 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(b.read(tid, b.TASKS)["reason"], "dump_timeout")
         self.assertEqual(self.publish.call_args.args[0]["command"], "abort")
 
+    def test_simulator_only_sends_two_arrivals(self):
+        _, task = self.api(token="two-arrivals")
+        tid = task["task_id"]
+        self.send("tasks/events", b.CAR, 4, task_id=tid, target="bin01",
+                  status="center_arrived")
+        self.assertNotIn("unload_state", b.read(tid, b.TASKS))
+        self.send("tasks/events", b.CAR, 5, task_id=tid, target="bin01", status="docked")
+        self.assertEqual(self.publish.call_args.args[0]["command"], "empty")
+        self.send("bins/bin01/status", "bin01", 6, task_id=tid,
+                  command_id=tid, dump_result="completed")
+        self.send("tasks/events", b.CAR, 7, task_id=tid, target="bin02",
+                  status="center_arrived")
+        self.assertNotIn("unload_state", b.read(tid, b.TASKS))
+        self.send("tasks/events", b.CAR, 8, task_id=tid, target="bin01",
+                  status="center_arrived")
+        expires = b.read(tid, b.TASKS)["unload_expires_at"]
+        self.assertEqual(self.publish.call_args.args[0]["command"], "unload")
+        self.send("tasks/events", b.CAR, 9, task_id=tid, target="bin01",
+                  status="center_arrived")
+        self.assertEqual(b.read(tid, b.TASKS)["unload_expires_at"], expires)
+        self.send("car/car01/unload/status", "car01-dumper", 10,
+                  task_id=tid, command_id=tid, target="bin02", result="completed")
+        self.assertEqual(b.read(tid, b.TASKS)["status"], "in_progress")
+        self.send("car/car01/unload/status", "car01-dumper", 11,
+                  task_id=tid, command_id=tid, target="bin01", result="completed")
+        self.assertEqual(b.read(tid, b.TASKS)["status"], "completed")
+
+    def test_unload_timeout_reports_failure(self):
+        _, task = self.api(token="unload-timeout")
+        tid = task["task_id"]
+        self.send("tasks/events", b.CAR, 5, task_id=tid, target="bin01", status="docked")
+        self.send("bins/bin01/status", "bin01", 6, task_id=tid,
+                  command_id=tid, dump_result="completed")
+        self.send("tasks/events", b.CAR, 7, task_id=tid, target="bin01",
+                  status="center_arrived")
+        deadline = b.parse(b.read(tid, b.TASKS)["unload_expires_at"])
+        b.expire(deadline + timedelta(seconds=1))
+        self.assertEqual(b.read(tid, b.TASKS)["reason"], "unload_timeout")
+        self.assertEqual(self.publish.call_args.args[0]["command"], "unload_failed")
+
     def test_threshold_auto_dispatch_left_and_center(self):
         self.send("bins/bin01/status", "bin01", 4, fill_level=94)
         self.publish.assert_not_called()
@@ -121,14 +172,14 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(self.publish.call_args.args[0]["task_id"], task["task_id"])
         self.assertEqual(self.publish.call_args.args[0]["expires_at"],
                          b.read(task["task_id"], b.TASKS)["center_expires_at"])
-        self.send("tasks/events", b.CAR, 12, task_id=task["task_id"], status="completed")
+        self.finish_unload(task["task_id"], "bin01", arrival=12, result_at=13)
         self.assertEqual(b.read(task["task_id"], b.TASKS)["status"], "completed")
-        self.send("car/car01/status", b.CAR, 13, status="idle", task_id=None)
-        self.send("bins/bin01/status", "bin01", 14, fill_level=95)
+        self.send("car/car01/status", b.CAR, 14, status="idle", task_id=None)
+        self.send("bins/bin01/status", "bin01", 15, fill_level=95)
         self.assertIsNone(b.read(b.CAR)["task_id"])
-        self.send("bins/bin01/status", "bin01", 15, fill_level=0)
+        self.send("bins/bin01/status", "bin01", 16, fill_level=0)
         self.assertEqual(b.read("bin01", b.REQUESTS)["status"], "idle")
-        self.send("bins/bin01/status", "bin01", 16, fill_level=95)
+        self.send("bins/bin01/status", "bin01", 17, fill_level=95)
         self.assertNotEqual(b.read(b.CAR)["task_id"], task["task_id"])
         self.assertEqual(self.publish.call_args.args[0]["command"], "left")
 
@@ -145,9 +196,9 @@ class BackendTests(unittest.TestCase):
         self.send("tasks/events", b.CAR, 8, task_id=first, target="bin01", status="docked")
         self.send("bins/bin01/status", "bin01", 9, task_id=first,
                   command_id=first, dump_result="completed")
-        self.send("tasks/events", b.CAR, 10, task_id=first, status="completed")
-        self.send("car/car01/status", b.CAR, 11, status="idle", task_id=None)
-        self.send("bins/bin02/status", "bin02", 12, fill_level=95)
+        self.finish_unload(first, "bin01", arrival=10, result_at=11)
+        self.send("car/car01/status", b.CAR, 12, status="idle", task_id=None)
+        self.send("bins/bin02/status", "bin02", 13, fill_level=95)
         second = b.read(b.CAR)["task_id"]
         self.assertNotEqual(second, first)
         self.assertEqual(b.read(second, b.TASKS)["target"], "bin02")
@@ -185,7 +236,7 @@ class BackendTests(unittest.TestCase):
         self.send("tasks/events", b.CAR, 6, task_id=auto_task, target="bin01", status="docked")
         self.send("bins/bin01/status", "bin01", 7, task_id=auto_task,
                   command_id=auto_task, dump_result="completed")
-        self.send("tasks/events", b.CAR, 8, task_id=auto_task, status="completed")
+        self.finish_unload(auto_task, "bin01", arrival=8, result_at=9)
         self.assertEqual(self.api()[1]["task_id"], auto_task)
 
     def test_cancel_only_queued_request_and_rearm_below_95(self):
@@ -236,7 +287,7 @@ class BackendTests(unittest.TestCase):
         tid = b.read(b.CAR)["task_id"]
         self.assertEqual(response["task_id"], tid)
         self.assertTrue(tid)
-        b.expire(self.now + timedelta(minutes=1))
+        b.expire(self.now + timedelta(minutes=11))
         self.assertEqual(b.read(tid, b.TASKS)["status"], "failed")
         self.assertIsNone(b.read(b.CAR)["task_id"])
         code, queued = self.api(token="b", bin_id="bin02")

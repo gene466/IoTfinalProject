@@ -1,0 +1,4 @@
+paho-mqtt>=2,<3
+adafruit-blinka
+adafruit-circuitpython-pca9685
+adafruit-circuitpython-motor
