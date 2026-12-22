@@ -12,11 +12,16 @@ from boto3.dynamodb.types import TypeDeserializer, TypeSerializer
 
 DEVICES = os.getenv("DEVICE_TABLE", "SmartWasteDeviceStatus")
 TASKS = os.getenv("TASK_TABLE", "SmartWasteTasks")
+REQUESTS = os.getenv("REQUEST_TABLE", "SmartWasteRequests")
 BINS = os.getenv("BIN_IDS", "bin01,bin02").split(",")
 CAR = "car01"
-END = {"completed", "failed"}
-STEPS = ["requested", "accepted", "in_progress", "completed"]
+END = {"completed", "failed", "cancelled"}
+STEPS = ["queued", "requested", "accepted", "in_progress", "completed"]
 UTC = timezone.utc
+AUTO_LEVEL = Decimal(95)
+MANUAL_PRIORITY = Decimal(os.getenv("MANUAL_PRIORITY", "150"))
+PRIORITY_DOUBLING = Decimal(os.getenv("PRIORITY_DOUBLING", "5"))
+DIRECTIONS = {"bin01": "left", "bin02": "right"}
 
 
 class Problem(Exception):
@@ -36,31 +41,41 @@ def encode(item):
 
 
 def read(key, table=DEVICES):
-    field = "device_id" if table == DEVICES else "task_id"
+    field = {DEVICES: "device_id", TASKS: "task_id", REQUESTS: "bin_id"}[table]
     result = db().get_item(TableName=table, Key=encode({field: key}), ConsistentRead=True)
     return {k: TypeDeserializer().deserialize(v) for k, v in result.get("Item", {}).items()}
 
 
-def save(*records, check_bin=None):
-    # Compare versions across the vehicle and its task in one transaction.
+def save(*records, check_bin=None, check_requests=None):
+    # Compare versions across the request, vehicle and task in one transaction.
     changes = []
     for item in records:
-        device = "device_id" in item
+        field, table = (("device_id", DEVICES) if "device_id" in item else
+                        ("bin_id", REQUESTS) if "bin_id" in item else
+                        ("task_id", TASKS))
         version = item.get("_v", 0)
-        put = dict(TableName=DEVICES if device else TASKS,
+        put = dict(TableName=table,
                    Item=encode({**item, "_v": version + 1}))
         if version:
             put.update(ConditionExpression="#v = :v", ExpressionAttributeNames={"#v": "_v"},
                        ExpressionAttributeValues=encode({":v": version}))
         else:
-            put["ConditionExpression"] = "attribute_not_exists(%s)" % (
-                "device_id" if device else "task_id")
+            put["ConditionExpression"] = f"attribute_not_exists({field})"
         changes.append({"Put": put})
     if check_bin:
         changes.append({"ConditionCheck": dict(
             TableName=DEVICES, Key=encode({"device_id": check_bin["device_id"]}),
             ConditionExpression="#v = :v", ExpressionAttributeNames={"#v": "_v"},
             ExpressionAttributeValues=encode({":v": check_bin["_v"]}))})
+    for bin_id, request in (check_requests or {}).items():
+        check = dict(TableName=REQUESTS, Key=encode({"bin_id": bin_id}))
+        if request:
+            check.update(ConditionExpression="#v = :v",
+                         ExpressionAttributeNames={"#v": "_v"},
+                         ExpressionAttributeValues=encode({":v": request["_v"]}))
+        else:
+            check["ConditionExpression"] = "attribute_not_exists(bin_id)"
+        changes.append({"ConditionCheck": check})
     db().transact_write_items(TransactItems=changes)
 
 
@@ -95,6 +110,155 @@ def percent(value):
     return Decimal(str(value))
 
 
+def auto_priority(level):
+    # A five-point rise doubles the score by default: 95%=100, 100%=200.
+    return Decimal(str(round(100 * 2 ** (float((level - AUTO_LEVEL) / PRIORITY_DOUBLING)), 3)))
+
+
+def queued_requests():
+    items = []
+    cursor = None
+    while True:
+        params = dict(TableName=REQUESTS, ConsistentRead=True)
+        if cursor:
+            params["ExclusiveStartKey"] = cursor
+        result = db().scan(**params)
+        items.extend({k: TypeDeserializer().deserialize(v) for k, v in row.items()}
+                     for row in result.get("Items", []))
+        cursor = result.get("LastEvaluatedKey")
+        if not cursor:
+            return items
+
+
+def can_dispatch(car):
+    return (car["online"] and car["status"] == "idle" and not car["task_id"]
+            and not car.get("reported_task")
+            and (not car.get("ready_after")
+                 or parse(car["updated_at"]) > parse(car["ready_after"]))
+            and (car["battery_level"] is None or car["battery_level"] >= 20))
+
+
+def dispatch(now):
+    """Claim the highest-priority eligible request for the available car."""
+    for _ in range(3):
+        car = device(CAR, now)
+        if not can_dispatch(car):
+            return None
+        snapshot = {bin_id: read(bin_id, REQUESTS) for bin_id in BINS}
+        requests = sorted((r for r in snapshot.values() if r and r.get("status") == "queued"),
+                          key=lambda r: (-r["priority"], r["created_at"], r["bin_id"]))
+        conflicted = False
+        for request in requests:
+            bin_state = device(request["bin_id"], now)
+            if not bin_state["online"]:
+                continue
+            task = read(request["task_id"], TASKS)
+            if not task or task["status"] != "queued":
+                continue
+            expires = iso(now + timedelta(seconds=30))
+            request.update(status="assigned", updated_at=iso(now))
+            task.update(status="requested", updated_at=iso(now), expires_at=expires,
+                        car_id=CAR)
+            car.update(task_id=task["task_id"], target=request["bin_id"])
+            car.pop("online")
+            try:
+                save(request, car, task, check_bin=bin_state,
+                     check_requests={bin_id: other for bin_id, other in snapshot.items()
+                                     if bin_id != request["bin_id"]})
+            except db().exceptions.TransactionCanceledException:
+                conflicted = True
+                break
+            try:
+                publish(dict(command=DIRECTIONS[request["bin_id"]], task_id=task["task_id"],
+                             target=request["bin_id"], expires_at=expires))
+            except Exception:
+                # Delivery may have succeeded before the timeout. Keep the reservation.
+                return task["task_id"], False
+            return task["task_id"], True
+        if not conflicted:
+            return None
+    raise db().exceptions.TransactionCanceledException(
+        {"Error": {"Code": "TransactionCanceledException", "Message": "dispatch conflict"}},
+        "TransactWriteItems")
+
+
+def queue_request(target, task_id, now, source):
+    if target not in BINS:
+        raise Problem(404, "unknown_bin")
+    previous = read(task_id, TASKS)
+    if previous:
+        if previous["target"] != target:
+            raise Problem(409, "idempotency_key_reused")
+        if previous.get("alias_to"):
+            previous = read(previous["alias_to"], TASKS)
+        return 200, previous
+    bin_state = device(target, now)
+    if source == "auto" and bin_state["fill_level"] < AUTO_LEVEL:
+        return None
+    request = read(target, REQUESTS)
+    if request and request["status"] in ("queued", "assigned"):
+        task = read(request["task_id"], TASKS)
+        alias = (dict(task_id=task_id, target=target, alias_to=task["task_id"])
+                 if source == "manual" else None)
+        if source == "manual" and request["status"] == "queued" and not request.get("manual"):
+            request.update(manual=True, priority=max(request["priority"], MANUAL_PRIORITY),
+                           updated_at=iso(now))
+            task["manual"] = True
+            save(request, task, alias)
+        elif alias:
+            save(alias)
+        dispatch(now)
+        return 200, read(task["task_id"], TASKS)
+    if source == "auto" and request and request["status"] != "idle":
+        return None
+    request = {**(request or {}), "bin_id": target, "task_id": task_id, "status": "queued",
+               "source": source, "manual": source == "manual", "fill_level": bin_state["fill_level"],
+               "priority": MANUAL_PRIORITY if source == "manual" else auto_priority(bin_state["fill_level"]),
+               "created_at": iso(now), "updated_at": iso(now), "seen_below": False}
+    task = dict(task_id=task_id, target=target, status="queued", requires_dump=True,
+                source=source, manual=source == "manual", created_at=iso(now), updated_at=iso(now))
+    save(request, task)
+    result = dispatch(now)
+    if result == (task_id, False):
+        return 503, {"error": "delivery_uncertain", "task_id": task_id}
+    return 202, read(task_id, TASKS)
+
+
+def refresh_request(target, level, now):
+    request = read(target, REQUESTS)
+    if request and request["status"] == "queued":
+        request["fill_level"] = level
+        request["priority"] = max(auto_priority(level), MANUAL_PRIORITY) if request.get("manual") else auto_priority(level)
+        request["updated_at"] = iso(now)
+        save(request)
+        dispatch(now)
+    elif request and request["status"] == "assigned":
+        request["fill_level"] = level
+        request["seen_below"] = request.get("seen_below", False) or level < AUTO_LEVEL
+        request["updated_at"] = iso(now)
+        save(request)
+    elif request and request["status"] in ("completed", "cancelled") and level < AUTO_LEVEL:
+        request.update(status="idle", fill_level=level, updated_at=iso(now))
+        save(request)
+    elif level >= AUTO_LEVEL and (not request or request["status"] == "idle"):
+        queue_request(target, uuid.uuid4().hex, now, "auto")
+
+
+def cancel_request(target, now):
+    if target not in BINS:
+        raise Problem(404, "unknown_bin")
+    request = read(target, REQUESTS)
+    if not request:
+        raise Problem(404, "not_found")
+    if request["status"] != "queued":
+        raise Problem(409, "request_not_queued")
+    task = read(request["task_id"], TASKS)
+    request.update(status="cancelled", updated_at=iso(now))
+    task.update(status="cancelled", updated_at=iso(now), reason="cancelled_by_user")
+    save(request, task)
+    return task
+
+
 def progress(task, car, status, at, reason=None):
     if task["status"] in END or car.get("task_id") != task["task_id"]:
         return
@@ -107,11 +271,19 @@ def progress(task, car, status, at, reason=None):
     task.update(status=status, updated_at=iso(at))
     if reason:
         task["reason"] = reason
+    request = None
     if status in END:
         car.update(task_id=None, target=None)
         # Require a fresh idle heartbeat before reusing the vehicle.
         car["ready_after"] = iso(at)
-    save(task, car)
+        request = read(task["target"], REQUESTS)
+        if request and request.get("task_id") == task["task_id"]:
+            request.update(status="idle" if status == "completed" and request.get("seen_below") else status,
+                           updated_at=iso(at))
+    if request and request.get("task_id") == task["task_id"]:
+        save(task, car, request)
+    else:
+        save(task, car)
 
 
 def ingest(event, now):
@@ -129,7 +301,8 @@ def ingest(event, now):
             else:
                 progress(task, car, event["status"], at, event.get("reason"))
         return
-    if key in BINS and topic == f"smartwaste/bins/{key}/status":
+    bin_telemetry = key in BINS and topic == f"smartwaste/bins/{key}/status"
+    if bin_telemetry:
         if "dump_result" in event:
             dump_result(event, at)
             return
@@ -151,7 +324,13 @@ def ingest(event, now):
     old = read(key)
     if old and parse(old["updated_at"]) >= at:
         return
-    save({**old, **fields, "device_id": key, "updated_at": iso(at)})
+    record = {**old, **fields, "device_id": key, "updated_at": iso(at)}
+    record.pop("auto_latched", None)
+    save(record)
+    if bin_telemetry:
+        refresh_request(key, level, now)
+    elif fields["status"] == "idle" and fields["reported_task"] is None:
+        dispatch(now)
 
 
 def publish(command, target=CAR):
@@ -162,12 +341,20 @@ def publish(command, target=CAR):
                    payload=json.dumps(command).encode())
 
 
+def return_command(task):
+    if task.get("source") == "manual" and not task.get("car_id"):
+        # Preserve the old command for a manual task already running at upgrade time.
+        return dict(command="depart", task_id=task["task_id"], target=task["target"])
+    return dict(command="center", task_id=task["task_id"], target=task["target"],
+                expires_at=task["center_expires_at"])
+
+
 def docked(task, car, event, at):
     if (car.get("task_id") != task["task_id"] or task["status"] not in ("accepted", "in_progress")
             or event.get("target") != task["target"] or not task.get("requires_dump")):
         return
     if task.get("dump_state") == "completed":
-        publish(dict(command="depart", task_id=task["task_id"], target=task["target"]))
+        publish(return_command(task))
         return
     if task.get("dump_state") == "pending":
         publish(dict(command="empty", task_id=task["task_id"], command_id=task["task_id"],
@@ -190,55 +377,21 @@ def dump_result(event, at):
     if car.get("task_id") != task["task_id"]:
         return
     if task.get("dump_state") == "completed" and event["dump_result"] == "completed":
-        publish(dict(command="depart", task_id=task["task_id"], target=task["target"]))
+        publish(return_command(task))
         return
     if task.get("dump_state") != "pending":
         return
     if event["dump_result"] == "completed":
-        task.update(dump_state="completed", updated_at=iso(at))
+        task.update(dump_state="completed", updated_at=iso(at),
+                    center_expires_at=iso(at + timedelta(minutes=10)))
         save(task)
-        publish(dict(command="depart", task_id=task["task_id"], target=task["target"]))
+        publish(return_command(task))
     elif event["dump_result"] == "failed":
         task["dump_state"] = "failed"
         progress(task, car, "failed", at, event.get("reason", "dump_failed"))
         publish(dict(command="abort", task_id=task["task_id"], target=task["target"]))
     else:
         raise ValueError("invalid dump result")
-
-
-def collect(target, task_id, now):
-    if target not in BINS:
-        raise Problem(404, "unknown_bin")
-    previous = read(task_id, TASKS)
-    if previous:
-        if previous["target"] != target:
-            raise Problem(409, "idempotency_key_reused")
-        return 200, previous
-    bin_state = device(target, now)
-    car = device(CAR, now)
-    if not bin_state["online"]:
-        raise Problem(409, "bin_offline")
-    if not car["online"]:
-        raise Problem(409, "vehicle_offline")
-    if car["status"] != "idle" or car["task_id"] or car.get("reported_task"):
-        raise Problem(409, "vehicle_busy")
-    if car.get("ready_after") and parse(car["updated_at"]) <= parse(car["ready_after"]):
-        raise Problem(409, "awaiting_idle")
-    battery = car["battery_level"]
-    if battery is not None and battery < 20:
-        raise Problem(409, "low_battery")
-    expires = iso(now + timedelta(seconds=30))
-    task = dict(task_id=task_id, target=target, status="requested", requires_dump=True,
-                updated_at=iso(now), expires_at=expires)
-    car.update(task_id=task_id, target=target)
-    car.pop("online")
-    save(car, task, check_bin=bin_state)
-    try:
-        publish(dict(command="collect", task_id=task_id, target=target, expires_at=expires))
-    except Exception:
-        # A network timeout can occur after delivery. Keep the reservation.
-        return 503, {"error": "delivery_uncertain", "task_id": task_id}
-    return 202, task
 
 
 def expire(now):
@@ -271,7 +424,9 @@ def iot_handler(event, context):
 
 
 def timeout_handler(event, context):
-    retry(lambda: expire(datetime.now(UTC)))
+    now = datetime.now(UTC)
+    retry(lambda: expire(now))
+    dispatch(now)
 
 
 def route(event, now):
@@ -283,10 +438,16 @@ def route(event, now):
         return 200, {"bins": [device(b, now) for b in BINS]}
     if key == "GET /vehicle":
         return 200, device(CAR, now)
+    if key == "GET /requests":
+        return 200, {"requests": queued_requests()}
     if key == "GET /tasks/{task_id}":
         task = read(event["pathParameters"]["task_id"], TASKS)
         if task:
+            if task.get("alias_to"):
+                task = read(task["alias_to"], TASKS)
             return 200, task
+    if key == "DELETE /requests/{bin_id}":
+        return 200, cancel_request(event["pathParameters"]["bin_id"], now)
     if key == "POST /collect":
         try:
             target = json.loads(event.get("body") or "")["bin_id"]
@@ -294,7 +455,7 @@ def route(event, now):
             raise Problem(400, "invalid_body") from None
         token = (event.get("headers") or {}).get("idempotency-key") or uuid.uuid4().hex
         task_id = hashlib.sha256(f"{claims['sub']}:{token}".encode()).hexdigest()
-        return retry(lambda: collect(target, task_id, now))
+        return retry(lambda: queue_request(target, task_id, now, "manual"))
     raise Problem(404, "not_found")
 
 
@@ -306,8 +467,8 @@ def api_handler(event, context):
     except db().exceptions.TransactionCanceledException:
         code, data = 409, {"error": "state_changed"}
     # Exclude internal concurrency and heartbeat fields.
-    for item in data.get("bins", [data]):
-        for key in ("_v", "reported_task", "ready_after"):
+    for item in data.get("bins", data.get("requests", [data])):
+        for key in ("_v", "reported_task", "ready_after", "auto_latched"):
             item.pop(key, None)
     return {"statusCode": code, "headers": {"content-type": "application/json"},
             "body": json.dumps(data, default=float)}

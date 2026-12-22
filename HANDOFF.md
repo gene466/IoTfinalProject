@@ -87,3 +87,25 @@ cloud 核對目前任務與目標桶後，下達 `{"command":"empty","task_id":"
 第二台垃圾桶固定使用 `bin02`，與 bin01 共用雪梨 `smartwaste` 堆疊，不要另建堆疊，也不要共用 bin01 憑證或 MQTT client ID。第二台 RPi 為 `b12901058@192.168.50.123`（主機名稱 ESPNSE），repo 在 `~/Downloads/IoTfinalProject`，Arduino Uno 在 `/dev/ttyACM0`。已準備 `trashcan/.venv`，5 個垃圾桶單元測試通過；私鑰與 `bin02.csr` 在該 RPi `~/.smartwaste/`，公開 CSR 的筆電副本在本機專用 `.local_codex/bin02.csr`。CloudShell 使用新版 `cloud/setup_bin.py --device bin02 --csr bin02.csr` 取得獨立憑證。第二台的距離設定見下方實測紀錄，不可照搬 bin01 的參數。
 
 2026-12-20 bin02 已取得獨立 IoT 憑證並成功連線。RPi bridge 使用 `--device bin02 --empty 12 --floor 16`（判定中點 14 cm）發送 `smartwaste/bins/bin02/status`，IoT Core 可看到約 12.1–12.2 cm 的關閉讀值。模擬車的任務 `db3ac8614263a49f258c4a8f67051845a948cb6cd6de923ec5f2c1d86ec842be` 在 cloud 記錄 `dump_state=completed`、`status=completed`，證明 bin02 的倒桶回報與模擬運輸流程跑通。`--floor 16` 仍是執行參數，不是程式預設；重啟第二台 bridge 時必須明寫。這筆成功紀錄證明感測器跨過 14 cm 判定門檻，並未另外保存打開時的精確距離序列。
+
+## 待辦優先級與 left/right/center 控制訊息（2026-12-22）
+
+地圖由下方中央出發，左支線是 `bin01`（`eason`），右支線是 `bin02`（`b12901058`），中央為垃圾集中地。這次只改 cloud；`car/` 未改，車端仍須由同學接入。此前的「精確等於 95 才派車」與 `auto_latched`／80% 重置規則已由持久化待辦取代。**目前雲端尚未部署新版 stack**；以下描述是本機程式與待部署介面。
+
+桶在 `smartwaste/bins/{bin_id}/status` 回報 `fill_level >= 95` 時，cloud 在 DynamoDB `Requests` 表為該桶建立一筆 `queued` 收運需求。每桶同時只有一筆有效需求，後續心跳更新容量與優先級；94% 跳到 96% 也會建立需求。自動優先級預設為 `100 × 2^((fill_level - 95) / 5)`，可用 CloudFormation 的 `PriorityDoubling` 參數調整倍增所需的百分點數。使用者 `POST /collect` 也加入同一個待辦表，其固定優先級預設為 150，可用 `ManualPriority` 參數調整。若同一桶已有待辦，手動請求會合併到現有 task，優先級取兩者較高值。這兩個數值是部署時的政策參數，目前沒有使用者個別的政策介面。
+
+需求加入、車送來新的 `idle`（`task_id: null`），以及每分鐘定時檢查時，排程器從 `queued` 需求選分數最高且桶在線的一筆，同分時先建立者優先；以 DynamoDB 交易同時將需求改為 `assigned`、任務改為 `requested`、保留空閒的 `car01`，然後發車。車忙、離線、電量低於 20%，或桶離線時，需求仍留在 queue，等下一次排程。這份 queue 不綁車，日後可讓另一台車領取，但目前系統只有 `car01`，**未實作轉派**。
+
+車端訂閱 `smartwaste/car/car01/command`。不論是自動還是使用者提出的任務，派車時都使用：
+
+| 目標 | 車端 MQTT 命令 | 意義 |
+| --- | --- | --- |
+| `bin01` | `{"command":"left","task_id":"...","target":"bin01","expires_at":"..."}` | 從中央往左桶出發 |
+| `bin02` | `{"command":"right","task_id":"...","target":"bin02","expires_at":"..."}` | 從中央往右桶出發 |
+| 指定桶倒桶完成後 | `{"command":"center","task_id":"...","target":"bin01 或 bin02","expires_at":"..."}` | 從桶返回中央集中地，並在車端完成卸載 |
+
+車端命令 QoS 1、不保留。`left/right` 的 `expires_at` 是**實際派車後** 30 秒，並非排隊建立時；`center` 是桶完成倒桶後 10 分鐘。車端應拒絕過期訊息，以 `(task_id, command)` 或任務階段去重；回中央與出發使用同一個 `task_id`。**新版建立的**手動任務也改用 `left/right`／`center`，接車端時不要再依舊命令實作；部署時若有舊版手動任務正在執行，cloud 仍會對那筆舊任務發 `depart`，讓它走完原流程。
+
+完整流程：桶達 95% 或使用者呼叫 `POST /collect` → cloud 建立／更新 `queued` task → 車空閒時取最高優先級並送 `left/right` → 車回報 `accepted`、`in_progress` → 車在指定桶對接後於 `smartwaste/tasks/events` 送 `docked`（相同 `task_id`、`target`）→ cloud 對該桶送 `empty` → 桶在 status topic 回報 `dump_result=completed` → cloud 記 `dump_state=completed` 並送 `center` → 車抵達集中地並完成卸載後才送 `completed` → task `status=completed` → 車送新 `idle` 心跳後取下一筆。桶倒桶失敗或逾時仍送既有 `abort` 並標記 task `failed`；失敗需求不自動重派，使用者可重新請求。車端接入前可用 `cloud/simulate_car.py` 的 `idle`、`arrive`、`completed` 事件測試。
+
+`GET /requests` 可查待辦表狀態；`DELETE /requests/{bin_id}` 只接受 `queued`，會把任務標為 `cancelled`。已指派／出發的任務不能透過此 API 取消，也沒有新增取消或回程命令。取消後即使讀值維持 95% 以上也不會立刻重建；先讀到低於 95%，之後再次達 95% 才算新一波。已完成任務同樣依新一波高讀值建立需求，不再使用 80% 門檻。手動 `POST /collect` 可隨時建立新需求。CloudFormation 範本由 `python cloud/build.py` 產生；三個 inline Lambda 的 Python 來源以標準函式庫 zlib/base85 壓縮，原始碼仍是 `cloud/backend.py`。

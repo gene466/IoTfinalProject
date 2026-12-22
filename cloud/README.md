@@ -1,5 +1,13 @@
 # 智慧清運 Cloud
 
+## 優先級待辦與派車（待車端接入）
+
+bin01（左桶）或 bin02（右桶）回報 `fill_level >= 95` 時，cloud 為該桶建立一筆持久化待辦；後續讀值更新其優先級，不會因心跳重複建立任務。自動優先級預設為 `100 × 2^((fill_level - 95) / 5)`，95% 是 100 分、100% 是 200 分。`POST /collect` 也進入同一個待辦表，手動優先級預設 150 分；可用 CloudFormation 的 `ManualPriority`、`PriorityDoubling` 參數調整。兩種來源若指向同一個尚未執行的桶，會合併為一筆任務，取較高優先級。
+
+需求加入、車回報新的 `idle`，或每分鐘排程檢查時，cloud 會選最高優先級且桶在線的待辦，原子地指派給在線、空閒的 `car01`。同分時先建立者優先。車忙或離線時待辦保留；目前只有一台車，尚無另一台車可轉派。排程資料存在 DynamoDB `Requests` 表，目前只有兩個桶，排程時讀取表中紀錄並排序。`GET /requests` 可查看待辦狀態；`DELETE /requests/{bin_id}` 只可取消 `queued`，已指派的任務不能取消。取消後同一波高讀值不會立即重建需求，須先讀到低於 95%，之後再升到 95% 才會建立新需求。失敗任務不自動重派，可由使用者重新提出收運請求。
+
+派車時在 `smartwaste/car/car01/command` 對 bin01 發 `left`、對 bin02 發 `right`，不分自動或手動來源。車回報 `docked` 後沿用現有倒桶流程；桶回報完成時，cloud 發 `center`，車到中央集中地卸載後再回報 `completed`。車端應以 `(task_id, command)` 或任務階段去重，因出發與回中央命令共用 task_id。部署時若有舊版手動任務正在執行，該筆舊任務仍會收到 `depart`。完整訊息格式見 [HANDOFF.md](../HANDOFF.md)。這一輪沒有改 `car/`。
+
 ## 為第二台垃圾桶 bin02 配置 IoT 憑證
 
 bin02 與 bin01 共用現有雪梨區域的 `smartwaste` 堆疊；堆疊已含 bin02 的 topic、IoT policy 與狀態欄位，**無須再建立或部署另一個 stack**。在第二台 RPi 產生私鑰與 `bin02.csr`，只把公開 CSR 上傳到 CloudShell。CloudShell 也上傳最新版 [setup_bin.py](setup_bin.py)，執行：
@@ -14,9 +22,9 @@ python3 setup_bin.py --device bin02 --csr bin02.csr
 
 ## 對接後倒桶流程（2026-12-19）
 
-現有 `POST /collect` 是使用者的高階收運請求，不提供直接開底板的 HTTP API。車端在 `smartwaste/tasks/events` 回報 `docked`，cloud 核對 `task_id` 與 `target` 後向 `smartwaste/bins/{bin_id}/command` 發 `empty`。垃圾桶在既有 status topic 回報 `dump_result=completed` 或 `failed`（失敗附 `reason`）。完成後 cloud 向車端 command topic 發 `depart`，失敗時發 `abort`。倒桶待回報逾時 45 秒會將任務標成 `failed`；排程每分鐘檢查一次。車端在收到 `depart` 並完成運輸後再送 `completed`。完整訊息格式見根目錄 [HANDOFF.md](../HANDOFF.md)。
+現有 `POST /collect` 是使用者的高階收運請求，不提供直接開底板的 HTTP API。請求現在可能先回傳 `queued`，待車空閒才派發。車端在 `smartwaste/tasks/events` 回報 `docked`，cloud 核對 `task_id` 與 `target` 後向 `smartwaste/bins/{bin_id}/command` 發 `empty`。垃圾桶在既有 status topic 回報 `dump_result=completed` 或 `failed`（失敗附 `reason`）。完成後 cloud 向車端 command topic 發 `center`，失敗時發 `abort`。倒桶待回報逾時 45 秒會將任務標成 `failed`；排程每分鐘檢查一次。車端在收到 `center` 並完成運輸後再送 `completed`。完整訊息格式見根目錄 [HANDOFF.md](../HANDOFF.md)。
 
-這一輪沒有修改 `car/`。CloudShell 上傳新版 `stack.json` 與 [simulate_car.py](simulate_car.py)，部署堆疊後，先執行 `python3 simulate_car.py --bin-id bin01 --event idle` 模擬車端在線，再透過已驗證的 Cognito 帳號呼叫 `POST /collect` 建立任務，取得 `task_id`。目前 Flutter App 的派車按鈕仍是模擬，不能建立真實任務。執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event arrive` 會模擬 `accepted`、`in_progress`、`docked`。垃圾桶回報完成、看到車端 MQTT `depart` 後，再執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event completed`。桶端需先上傳新 Arduino 程式並啟動 `bridge.py --endpoint HOST`。
+這一輪沒有修改 `car/`。CloudShell 上傳新版 `stack.json` 與 [simulate_car.py](simulate_car.py)，部署堆疊後，先執行 `python3 simulate_car.py --bin-id bin01 --event idle` 模擬車端在線，再透過已驗證的 Cognito 帳號呼叫 `POST /collect` 建立任務，取得 `task_id`。目前 Flutter App 的派車按鈕仍是模擬，不能建立真實任務。執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event arrive` 會模擬 `accepted`、`in_progress`、`docked`。垃圾桶回報完成、看到車端 MQTT `center` 後，再執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event completed`。桶端需先上傳新 Arduino 程式並啟動 `bridge.py --endpoint HOST`。
 
 本目錄獨立於 Flutter。所有指令在專案根目錄 IoTfinalProject 執行，AWS 操作則在 CloudShell 執行。初版支援手動派車，手機 UI 仍使用模擬資料。
 
@@ -63,9 +71,9 @@ cloud/.venv/Scripts/cfn-lint.exe cloud/stack.json
 | --- | --- |
 | smartwaste/bins/{bin_id}/status | 垃圾桶回報容量，80% 起標示 full |
 | smartwaste/car/car01/status | 小車回報 status、task_id、location 和 battery_level。無電量感測時可傳 null |
-| smartwaste/car/car01/command | 小車訂閱指令，依 task_id 去重且拒絕過期指令 |
+| smartwaste/car/car01/command | 小車訂閱指令，以 `(task_id, command)`／任務階段去重且拒絕過期指令 |
 | smartwaste/tasks/events | 小車回報 accepted、in_progress、completed 或 failed |
 
-GET /bins、GET /vehicle 和 GET /tasks/{task_id} 查詢狀態。POST /collect 接收 {"bin_id":"bin01"}。首次受理回傳 202，僅代表 requested。重試同一次請求務必沿用 Idempotency-Key，命中既有任務時回傳 200。503 delivery_uncertain 附 task_id，應查詢任務。
+GET /bins、GET /vehicle、GET /requests 和 GET /tasks/{task_id} 查詢狀態。POST /collect 接收 {"bin_id":"bin01"}。首次受理回傳 202，狀態可能是 `queued` 或 `requested`；重試同一次請求務必沿用 Idempotency-Key，命中既有任務時回傳 200。DELETE /requests/{bin_id} 只可取消 `queued`，取消後任務狀態為 `cancelled`。503 delivery_uncertain 附 task_id，應查詢任務。
 
-手動派車允許未滿的桶。電量低於 20% 拒絕派車。電量未知時允許提出要求，由小車確認。等待確認超過 30 秒或執行中 10 分鐘無進度，下一次每分鐘排程會標為 failed。任務結束後須收到更新的 idle 且 task_id 為 null 的回報才能再派車。雲端逾時不代表實體車已停止。
+手動待辦允許未滿的桶。電量低於 20% 時保留待辦、不派車；電量未知時允許派發，由小車確認。等待確認超過 30 秒或執行中 10 分鐘無進度，下一次每分鐘排程會標為 failed。任務結束後須收到更新的 idle 且 task_id 為 null 的回報才能再派車。雲端逾時不代表實體車已停止。

@@ -1,9 +1,15 @@
 """Generate a single CloudFormation upload from the current Lambda source."""
+import base64
 import json
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-SOURCE = (ROOT / "backend.py").read_text(encoding="utf-8")
+# The same inline code is used by three Lambdas. Compress it to keep the
+# CloudFormation template below the 51,200-byte direct-upload limit.
+packed = base64.b85encode(zlib.compress((ROOT / "backend.py").read_bytes(), 9)).decode("ascii")
+SOURCE = ("import base64,zlib\nexec(zlib.decompress(base64.b85decode(" + repr(packed)
+          + ")).decode(),globals())\n")
 resources = {}
 outputs = {}
 
@@ -41,7 +47,8 @@ def permission(name, fn, service, source):
 ARN = "arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:"
 COMMAND = "smartwaste/car/car01/command"
 BIN_COMMANDS = [f"smartwaste/bins/{device}/command" for device in ("bin01", "bin02")]
-for name, field in [("Devices", "device_id"), ("Tasks", "task_id")]:
+for name, field in [("Devices", "device_id"), ("Tasks", "task_id"),
+                    ("Requests", "bin_id")]:
     add(name, "DynamoDB::Table", BillingMode="PAY_PER_REQUEST",
         KeySchema=[dict(AttributeName=field, KeyType="HASH")],
         AttributeDefinitions=[dict(AttributeName=field, AttributeType="S")])
@@ -55,7 +62,8 @@ client = add("Client", "Cognito::UserPoolClient", UserPoolId=pool, GenerateSecre
 outputs.update(UserPoolId=pool, ClientId=client)
 api = add("Api", "ApiGatewayV2::Api", ProtocolType="HTTP", Name=ref("AWS::StackName"),
           CorsConfiguration=dict(AllowOrigins=["http://localhost:5050", "http://127.0.0.1:5050"],
-                                 AllowMethods=["GET"], AllowHeaders=["authorization"]))
+                                 AllowMethods=["GET", "POST", "DELETE"],
+                                 AllowHeaders=["authorization", "content-type", "idempotency-key"]))
 outputs["ApiUrl"] = attr("Api", "ApiEndpoint")
 auth = add("Auth", "ApiGatewayV2::Authorizer", ApiId=api, AuthorizerType="JWT",
            Name="Cognito", IdentitySource=["$request.header.Authorization"],
@@ -63,14 +71,16 @@ auth = add("Auth", "ApiGatewayV2::Authorizer", ApiId=api, AuthorizerType="JWT",
 
 for name, handler in [("Rest", "api"), ("Ingest", "iot"), ("Check", "timeout")]:
     statements = [allow(["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:ConditionCheckItem"],
-                        [attr("Devices"), attr("Tasks")])]
-    env = dict(DEVICE_TABLE=ref("Devices"), TASK_TABLE=ref("Tasks"))
-    if name in ("Rest", "Ingest"):
-        statements.append(allow("iot:Publish", sub(ARN + "topic/" + COMMAND)))
-        if name == "Ingest":
-            statements.append(allow("iot:Publish", [sub(ARN + "topic/" + topic)
-                                                     for topic in BIN_COMMANDS]))
-        env["IOT_ENDPOINT"] = sub("https://${IotHost}")
+                        [attr("Devices"), attr("Tasks"), attr("Requests")]),
+                  allow("dynamodb:Scan", attr("Requests"))]
+    env = dict(DEVICE_TABLE=ref("Devices"), TASK_TABLE=ref("Tasks"),
+               REQUEST_TABLE=ref("Requests"), MANUAL_PRIORITY=ref("ManualPriority"),
+               PRIORITY_DOUBLING=ref("PriorityDoubling"))
+    statements.append(allow("iot:Publish", sub(ARN + "topic/" + COMMAND)))
+    if name == "Ingest":
+        statements.append(allow("iot:Publish", [sub(ARN + "topic/" + topic)
+                                                 for topic in BIN_COMMANDS]))
+    env["IOT_ENDPOINT"] = sub("https://${IotHost}")
     add(name + "Role", "IAM::Role", AssumeRolePolicyDocument=document(dict(
         Effect="Allow", Principal={"Service": "lambda.amazonaws.com"}, Action="sts:AssumeRole")),
         ManagedPolicyArns=[sub("arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole")],
@@ -84,6 +94,8 @@ for name, handler in [("Rest", "api"), ("Ingest", "iot"), ("Check", "timeout")]:
 add("Integration", "ApiGatewayV2::Integration", ApiId=api, IntegrationType="AWS_PROXY",
     IntegrationUri=attr("Rest"), PayloadFormatVersion="2.0")
 for name, route in [("Bins", "GET /bins"), ("Vehicle", "GET /vehicle"),
+                    ("RequestsList", "GET /requests"),
+                    ("RequestDelete", "DELETE /requests/{bin_id}"),
                     ("Task", "GET /tasks/{task_id}"), ("Collect", "POST /collect")]:
     add(name, "ApiGatewayV2::Route", ApiId=api, RouteKey=route, AuthorizationType="JWT",
         AuthorizerId=auth, Target=sub("integrations/${Integration}"))
@@ -118,9 +130,13 @@ for device in ("bin01", "bin02", "car01"):
     outputs[device + "Policy"] = add(device + "Policy", "IoT::Policy",
                                     PolicyDocument=document(*statements))
 
-template = dict(AWSTemplateFormatVersion="2010-09-09", Description="Smart waste manual dispatch",
+template = dict(AWSTemplateFormatVersion="2010-09-09", Description="Smart waste collection dispatch",
                 Parameters=dict(IotHost=dict(Type="String", Description="IoT Data-ATS hostname only",
-                    AllowedPattern=r"[a-z0-9-]+-ats\.iot\.[a-z0-9-]+\.amazonaws\.com")),
+                    AllowedPattern=r"[a-z0-9-]+-ats\.iot\.[a-z0-9-]+\.amazonaws\.com"),
+                    ManualPriority=dict(Type="Number", Default=150, MinValue=0,
+                                        Description="Priority of user collection requests"),
+                    PriorityDoubling=dict(Type="Number", Default=5, MinValue=1,
+                                          Description="Fill percent points that double automatic priority")),
                 Resources=resources, Outputs={k: {"Value": v} for k, v in outputs.items()})
 
 if __name__ == "__main__":
