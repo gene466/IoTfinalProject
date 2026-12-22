@@ -120,6 +120,7 @@ class BackendTests(unittest.TestCase):
         self.send("tasks/events", b.CAR, 5, task_id=tid, status="accepted")
         self.send("tasks/events", b.CAR, 6, task_id=tid, target="bin01", status="docked")
         deadline = b.parse(b.read(tid, b.TASKS)["dump_expires_at"])
+        self.assertEqual(deadline, self.now + timedelta(seconds=96))
         b.expire(deadline + timedelta(seconds=1))
         self.assertEqual(b.read(tid, b.TASKS)["reason"], "dump_timeout")
         self.assertEqual(self.publish.call_args.args[0]["command"], "abort")

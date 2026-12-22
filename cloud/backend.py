@@ -379,7 +379,7 @@ def docked(task, car, event, at):
         publish(dict(command="empty", task_id=task["task_id"], command_id=task["task_id"],
                      expires_at=task["dump_expires_at"]), task["target"])
         return
-    expires = iso(at + timedelta(seconds=45))
+    expires = iso(at + timedelta(seconds=90))
     task.update(status="in_progress", dump_state="pending", dump_expires_at=expires,
                 updated_at=iso(at))
     save(task)

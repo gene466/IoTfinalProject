@@ -12,6 +12,9 @@ import serial
 from dump_cycle import DumpCycle
 
 
+EMPTY_CM_BY_DEVICE = {"bin01": 10.0, "bin02": 11.5}
+
+
 def measure(line, empty, full):
     data = json.loads(line)
     distance = data.get("distance_cm") if isinstance(data, dict) else None
@@ -58,7 +61,7 @@ def connect(args, commands):
 def watch(args, client, commands):
     topic = f"smartwaste/bins/{args.device}/status"
     next_send = 0
-    cycle = DumpCycle(args.empty, args.floor)
+    cycle = DumpCycle()
     last_task = None
     last_result = None
     pending_result = None
@@ -82,7 +85,7 @@ def watch(args, client, commands):
                             if last_result:
                                 pending_result = last_result
                             continue
-                        if cycle.phase in ("open", "closing") or pending_result:
+                        if cycle.phase in ("open", "hold_open") or pending_result:
                             continue
                         cycle.phase = "idle"
                         last_task = command["task_id"]
@@ -93,14 +96,14 @@ def watch(args, client, commands):
                     line = port.readline(256)
                     if not line:
                         raise serial.SerialException("No serial data")
-                    distance = None
+                    sample = None
                     try:
                         sample = measure(line, args.empty, args.full)
                     except ValueError as error:
                         print("Skipped:", error, flush=True)
-                    else:
-                        distance = sample["distance_cm"]
-                    for action in cycle.sample(distance, time.monotonic()):
+                    for action in cycle.sample(
+                            sample["fill_level"] if sample is not None else None,
+                            time.monotonic()):
                         if action in ("OPEN", "CLOSE"):
                             port.write((action + "\n").encode())
                             print("Servo command:", action, flush=True)
@@ -112,7 +115,7 @@ def watch(args, client, commands):
                         result = client.publish(topic, pending_result, qos=1, retain=False)
                         if result.rc == mqtt.MQTT_ERR_SUCCESS:
                             pending_result = None
-                    if distance is None:
+                    if sample is None:
                         continue
                     sample.update(device_id=args.device,
                                   timestamp=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"))
@@ -129,7 +132,7 @@ def watch(args, client, commands):
                         print("MQTT queued:", topic, flush=True)
         except serial.SerialException as error:
             print("Serial error, retry in 3s:", error, flush=True)
-            if cycle.phase in ("open", "closing"):
+            if cycle.phase in ("open", "hold_open"):
                 cycle.phase = "failed"
                 pending_result = send_result("failed:serial_error")
                 last_result = pending_result
@@ -140,18 +143,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", default="/dev/ttyACM0")
     parser.add_argument("--device", choices=["bin01", "bin02"], default="bin01")
-    parser.add_argument("--empty", type=float, default=13,
-                        help="closed empty-bin distance in cm (default: 13)")
+    parser.add_argument("--empty", type=float,
+                        help="closed empty-bin distance in cm (bin01: 10; bin02: 11.5)")
     parser.add_argument("--full", type=float, default=5)
-    parser.add_argument("--floor", type=float, default=26,
-                        help="open-bottom floor distance in cm (default: 26)")
     parser.add_argument("--endpoint", help="AWS IoT Data-ATS hostname. Omit for serial only.")
     parser.add_argument("--certs", type=Path, default=Path.home() / ".smartwaste")
     args = parser.parse_args()
+    if args.empty is None:
+        args.empty = EMPTY_CM_BY_DEVICE[args.device]
     if not 2 <= args.full < args.empty <= 350:
         parser.error("Use distances in cm: 2 <= full < empty <= 350")
-    if not args.empty < args.floor <= 350:
-        parser.error("Use distances in cm: empty < floor <= 350")
     commands = queue.Queue()
     client = connect(args, commands) if args.endpoint else None
     try:

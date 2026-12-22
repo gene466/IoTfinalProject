@@ -5,26 +5,27 @@ from dump_cycle import DumpCycle
 
 class DumpCycleTests(unittest.TestCase):
     def test_open_empty_close(self):
-        cycle = DumpCycle(13, 26)
+        cycle = DumpCycle()
         self.assertEqual(cycle.start("task1", 0), ["OPEN"])
-        self.assertEqual(cycle.sample(13, 1), [])
-        self.assertEqual(cycle.sample(26, 2), [])
-        self.assertEqual(cycle.sample(26, 3), ["CLOSE"])
-        self.assertEqual(cycle.sample(26, 4), [])
-        self.assertEqual(cycle.sample(13, 5), [])
-        self.assertEqual(cycle.sample(13, 6), ["completed"])
+        self.assertEqual(cycle.sample(0, 0.5), [])  # Before the servo has moved.
+        self.assertEqual(cycle.sample(20, 1), [])
+        self.assertEqual(cycle.sample(0, 2), [])
+        self.assertEqual(cycle.phase, "hold_open")
+        self.assertEqual(cycle.sample(None, 2.9), [])
+        self.assertEqual(cycle.sample(None, 3), ["CLOSE", "completed"])
+        self.assertEqual(cycle.sample(0, 4), [])
 
     def test_timeout_without_empty_reading(self):
-        cycle = DumpCycle(13, 26)
+        cycle = DumpCycle()
         cycle.start("task1", 0)
-        self.assertEqual(cycle.sample(None, 21), ["CLOSE", "failed:empty_timeout"])
+        self.assertEqual(cycle.sample(None, 39), [])
+        self.assertEqual(cycle.sample(1, 40), ["CLOSE", "failed:empty_timeout"])
 
-    def test_stays_far_after_close(self):
-        cycle = DumpCycle(13, 26)
+    def test_zero_just_before_timeout_still_closes(self):
+        cycle = DumpCycle()
         cycle.start("task1", 0)
-        cycle.sample(26, 1)
-        self.assertEqual(cycle.sample(26, 2), ["CLOSE"])
-        self.assertEqual(cycle.sample(26, 9), ["failed:close_timeout"])
+        self.assertEqual(cycle.sample(0, 39), [])
+        self.assertEqual(cycle.sample(None, 40), ["CLOSE", "completed"])
 
 
 if __name__ == "__main__":

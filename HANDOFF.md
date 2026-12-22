@@ -70,6 +70,8 @@ main.py follow-line
 
 ## 垃圾桶倒桶流程與未來車端介面（2026-12-19）
 
+本節記錄當時實測與舊距離門檻；**現行倒桶判定與啟動參數以 2026-12-22 的更新章節為準**。
+
 本輪沒有修改 `car/`。使用者的 `POST /collect` 只建立高階收運任務；車到指定垃圾桶對接後，cloud 才透過 MQTT `smartwaste/bins/{bin_id}/command` 發出 `empty`。垃圾桶 Arduino D9 控制底板 servo：0° 關、90° 開；超聲波在 D7。RPi `trashcan/bridge.py` 的 `--empty` 預設 13 cm（底板關、空桶），`--floor` 預設 26 cm（底板開、看到地面），`--full` 預設 5 cm。請按實測修正。連續兩筆距離達兩者中點 19.5 cm 後下 `CLOSE`；關閉後連續兩筆低於中點回報完成。20 秒內無法判定倒空則關底板並報 `empty_timeout`；關閉後 6 秒仍無法判定距離恢復則報 `close_timeout`。這是 demo 的超聲波推定，沒有底板閉合感測器。
 
 未來車端需訂閱 `smartwaste/car/car01/command`。原有 `collect` 指令包含 `task_id`、`target`、`expires_at`。車端依序發佈 `accepted`、`in_progress`，到桶並完成對接時發佈 `docked` 到 `smartwaste/tasks/events`：
@@ -87,6 +89,12 @@ cloud 核對目前任務與目標桶後，下達 `{"command":"empty","task_id":"
 第二台垃圾桶固定使用 `bin02`，與 bin01 共用雪梨 `smartwaste` 堆疊，不要另建堆疊，也不要共用 bin01 憑證或 MQTT client ID。第二台 RPi 為 `b12901058@192.168.50.123`（主機名稱 ESPNSE），repo 在 `~/Downloads/IoTfinalProject`，Arduino Uno 在 `/dev/ttyACM0`。已準備 `trashcan/.venv`，5 個垃圾桶單元測試通過；私鑰與 `bin02.csr` 在該 RPi `~/.smartwaste/`，公開 CSR 的筆電副本在本機專用 `.local_codex/bin02.csr`。CloudShell 使用新版 `cloud/setup_bin.py --device bin02 --csr bin02.csr` 取得獨立憑證。第二台的距離設定見下方實測紀錄，不可照搬 bin01 的參數。
 
 2026-12-20 bin02 已取得獨立 IoT 憑證並成功連線。RPi bridge 使用 `--device bin02 --empty 12 --floor 16`（判定中點 14 cm）發送 `smartwaste/bins/bin02/status`，IoT Core 可看到約 12.1–12.2 cm 的關閉讀值。模擬車的任務 `db3ac8614263a49f258c4a8f67051845a948cb6cd6de923ec5f2c1d86ec842be` 在 cloud 記錄 `dump_state=completed`、`status=completed`，證明 bin02 的倒桶回報與模擬運輸流程跑通。`--floor 16` 仍是執行參數，不是程式預設；重啟第二台 bridge 時必須明寫。這筆成功紀錄證明感測器跨過 14 cm 判定門檻，並未另外保存打開時的精確距離序列。
+
+## 垃圾桶倒桶判定更新（2026-12-22）
+
+兩台垃圾桶的 `trashcan/bridge.py` 現在以各自的空桶距離換算 `fill_level`：`bin01` 預設 `--empty 10` cm，`bin02` 預設 `--empty 11.5` cm，`--full` 仍預設 5 cm。`--floor` 已移除。收到 cloud 的 `empty` 後下 `OPEN`，至少等 1 秒，再以開啟後的有效讀值 `fill_level == 0` 判定倒空。達 0% 後保持開啟 1 秒，接著下 `CLOSE` 並回報 `dump_result=completed`。40 秒內未達 0% 時下 `CLOSE` 並回報 `failed:empty_timeout`；不再以關閉後讀值複驗，完成只代表已下達關閉命令。cloud 的倒桶回報期限從 45 秒延長至 90 秒；使用者已在 CloudShell 更新 `smartwaste` stack，狀態為 `UPDATE_COMPLETE`。
+
+日常啟動指令見 [trashcan/README.md](trashcan/README.md)，兩台均不可再帶 `--floor`。`bin01` repo 位於 `~/Desktop/IoTfinalProject`，`bin02` 位於 `~/Downloads/IoTfinalProject`；已將新版 bridge 複製到兩台並以 `--empty 10`／`--empty 11.5` 重啟，兩台皆顯示 `MQTT connection: Success`。上述 2026-12-20 的 `--floor` 數值僅保留為歷史紀錄。實際倒桶流程尚待新條件現場實測。
 
 ## 待辦優先級與 left/right/center 控制訊息（2026-12-22）
 

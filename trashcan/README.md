@@ -10,7 +10,7 @@
 ssh eason@192.168.50.171
 cd ~/Desktop/IoTfinalProject
 trashcan/.venv/bin/python trashcan/bridge.py \
-  --port /dev/ttyACM0 --device bin01 --empty 13 --floor 14.9 \
+  --port /dev/ttyACM0 --device bin01 --empty 10 \
   --endpoint a1rn8zirl6fhth-ats.iot.ap-southeast-2.amazonaws.com
 ```
 
@@ -20,25 +20,25 @@ trashcan/.venv/bin/python trashcan/bridge.py \
 ssh b12901058@192.168.50.123
 cd ~/Downloads/IoTfinalProject
 trashcan/.venv/bin/python trashcan/bridge.py \
-  --port /dev/ttyACM0 --device bin02 --empty 12 --floor 16 \
+  --port /dev/ttyACM0 --device bin02 --empty 11.5 \
   --endpoint a1rn8zirl6fhth-ats.iot.ap-southeast-2.amazonaws.com
 ```
 
-若已經 SSH 登入對應 RPi，從 `cd` 那行開始即可。啟動後應看到 `MQTT connection: Success`、每秒左右的距離 JSON，以及每約 5 秒一次的 `MQTT queued: smartwaste/bins/bin01/status` 或 `bin02/status`。AWS IoT MQTT test client 可訂閱 `smartwaste/bins/+/status` 同時看兩台。按 `Ctrl+C` 停止 bridge；關閉 SSH 終端也會結束前景執行的 bridge。兩台的 `--empty`、`--floor` 是各自測試成功的參數，不能省略，否則會退回程式的 13/26 cm 預設值。
+若已經 SSH 登入對應 RPi，從 `cd` 那行開始即可。啟動後應看到 `MQTT connection: Success`、每秒左右的距離 JSON，以及每約 5 秒一次的 `MQTT queued: smartwaste/bins/bin01/status` 或 `bin02/status`。AWS IoT MQTT test client 可訂閱 `smartwaste/bins/+/status` 同時看兩台。按 `Ctrl+C` 停止 bridge；關閉 SSH 終端也會結束前景執行的 bridge。`--empty` 現在依 `--device` 預設：bin01 為 10 cm，bin02 為 11.5 cm；指令中仍明寫，方便現場核對。`--floor` 已移除。
 
 ## 第二台垃圾桶 bin02（2026-12-20）
 
 bin02 使用同一個雪梨 `smartwaste` CloudFormation 堆疊，但必須有自己的 IoT Thing、憑證、政策和 MQTT client ID `bin02`；不可複製 bin01 的私鑰或憑證。第二台 RPi 是 `b12901058@192.168.50.123`，repo 在 `~/Downloads/IoTfinalProject`，Arduino Uno 在 `/dev/ttyACM0`。已建立 `trashcan/.venv`、安裝依賴並在該 RPi 的 `~/.smartwaste/` 產生 `private.key`、`bin02.csr`、`AmazonRootCA1.pem`。私鑰只留在該 RPi；公開 CSR 可上傳 CloudShell。CloudShell 請使用新版 `cloud/setup_bin.py --device bin02 --csr bin02.csr`，取得 `bin02.crt` 後傳到 RPi 的 `~/.smartwaste/device.crt`。詳細步驟見 [Cloud 手冊](../cloud/README.md)。
 
-燒錄同一份 [ultrasonic_bin.ino](arduino/ultrasonic_bin/ultrasonic_bin.ino) 到第二台的 Arduino。2026-12-20 bin02 以 `--device bin02 --empty 12 --floor 16`（門檻 14 cm）成功完成倒桶，關閉時約讀到 12.1–12.2 cm；重啟 bridge 時必須明寫這些參數，因程式預設仍為 13/26 cm。當次測試未保存打開後的精確距離序列，若環境改變應重新量測並調整。不可直接沿用 bin01 的實測值。第一台 bin01 使用 `--empty 13 --floor 14.9` 完成倒桶，初始假設 26 cm 對第一台不適用。
+燒錄同一份 [ultrasonic_bin.ino](arduino/ultrasonic_bin/ultrasonic_bin.ino) 到第二台的 Arduino。2026-12-20 bin02 曾以 `--device bin02 --empty 12 --floor 16`（舊門檻 14 cm）完成倒桶，bin01 曾以 `--empty 13 --floor 14.9` 完成倒桶；這些是舊演算法的歷史紀錄，**不可用於現在的 bridge**。目前空桶校準值由使用者更新為 bin01 10 cm、bin02 11.5 cm。
 
 ## 底板倒桶（新版）
 
 Arduino 超聲波接 D7、底板 servo 訊號接 D9，servo 供電與 Arduino 共地。上傳 [ultrasonic_bin.ino](arduino/ultrasonic_bin/ultrasonic_bin.ino) 後，開機預設下 0° 關閉命令；RPi 串口送 `OPEN` 加換行會下 90°、送 `CLOSE` 加換行會下 0°。Arduino 持續輸出超聲波距離 JSON。
 
-RPi 執行 `python bridge.py --port /dev/ttyACM0 --endpoint HOST`。`--empty` 預設 13 cm（底板關、空桶）；`--floor` 預設 26 cm（底板開、看到地面）；`--full` 預設 5 cm。收到 cloud 的 MQTT `empty` 指令才開底板；距離連續兩筆達兩者中點 19.5 cm 後關底板。關閉後連續兩筆低於中點回報完成。若 20 秒內未達倒空距離，或關閉後 6 秒仍維持遠距離／無有效讀值，向 cloud 回報錯誤。這些距離是暫定值，請先實測。沒有 `--endpoint` 時只送桶狀態，不會收到倒桶指令。
+RPi 執行 `python bridge.py --port /dev/ttyACM0 --device bin01|bin02 --endpoint HOST`。`--empty` 依裝置預設為 bin01 10 cm、bin02 11.5 cm（底板關、空桶），`--full` 預設 5 cm。收到 cloud 的 MQTT `empty` 指令才開底板；至少等 1 秒後，新的有效超聲波讀值若換算為 `fill_level == 0`，就視為倒空。保持開啟 1 秒後下達 `CLOSE`，並回報 `dump_result=completed`。40 秒內若始終沒有 0%，會下達 `CLOSE` 並回報 `empty_timeout`。沒有 `--floor`，也沒有關閉後的距離複驗；完成代表已下達關閉命令。cloud 等待倒桶回報的期限為 90 秒，須部署同版 `cloud/stack.json`。沒有 `--endpoint` 時只送桶狀態，不會收到倒桶指令。
 
-下方舊範例的 `--empty 35` 是先前的量測示範。日常啟動請使用本頁最上方的 bin01、bin02 指令；13/26 cm 也是程式初始預設，不是兩台實機共用的校準值。
+下方舊範例的 `--empty 35` 是先前的量測示範。日常啟動請使用本頁最上方的 bin01、bin02 指令。
 
 UNO R3 → USB → Raspberry Pi OS → MQTT → AWS → Flutter。以下示範 Windows 電腦與已連網的 RPi，使用已存在的雪梨 smartwaste 堆疊。所有 RPi 指令以同一個普通使用者執行。範例中的 PI_USER、PI_IP 替換成實際值。RPi 上執行 whoami 和 hostname -I 可以確認。使用 scp 前請先在 RPi 啟用 SSH。
 

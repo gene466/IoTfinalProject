@@ -2,7 +2,7 @@
 
 ## 實體垃圾車倒垃圾與網頁模擬方（2026-12-22）
 
-新版 cloud 接受網頁模擬方以 `car01` 身分在 `smartwaste/tasks/events` 發的兩個到站事件：桶邊對接完成送 `docked`，中央集中地到達送 `center_arrived`。前者會讓 cloud 對指定桶發 `empty`；桶回報 `dump_result=completed` 後，cloud 對車端 command topic 發 `center`。後者只有在桶確實完成時才會獲准，cloud 發 `unload` 到 `smartwaste/car/car01/command`，由網頁及獨立的實體垃圾車 RPi 同時訂閱。實體 RPi 的 [car_dumper/bridge.py](../car_dumper/bridge.py) 固定時間控制 Servo 4 開 90°、關 0°，並在 `smartwaste/car/car01/unload/status` 回報 `result=completed/failed`。cloud 收到完成結果才把 task 標為 `completed`，並在 car command topic 發 `unload_complete` 讓網頁顯示結果。網頁模擬方不再自行發 `completed`；最後只需送新的 `idle` 心跳以接下一筆任務。實體端沒有超聲波，完成只代表已下達關閉命令。完整訊息格式在 [HANDOFF.md](../HANDOFF.md)。
+新版 cloud 接受網頁模擬方以 `car01` 身分在 `smartwaste/tasks/events` 發的兩個到站事件：桶邊對接完成送 `docked`，中央集中地到達送 `center_arrived`。前者會讓 cloud 對指定桶發 `empty`；桶回報 `dump_result=completed` 後，cloud 對車端 command topic 發 `center`。後者只有在桶確實完成時才會獲准，cloud 發 `unload` 到 `smartwaste/car/car01/command`，由網頁及獨立的實體垃圾車 RPi 同時訂閱。實體 RPi 的 [car_dumper/bridge.py](../car_dumper/bridge.py) 固定時間控制 Servo 4 開 77°、關 7°，並在 `smartwaste/car/car01/unload/status` 回報 `result=completed/failed`。cloud 收到完成結果才把 task 標為 `completed`，並在 car command topic 發 `unload_complete` 讓網頁顯示結果。網頁模擬方不再自行發 `completed`；最後只需送新的 `idle` 心跳以接下一筆任務。實體端沒有超聲波，完成只代表已下達關閉命令。完整訊息格式在 [HANDOFF.md](../HANDOFF.md)。
 
 獨立垃圾車 RPi 憑證的設定見 [car_dumper/README.md](../car_dumper/README.md)。
 
@@ -24,11 +24,11 @@ aws cloudformation describe-stacks --stack-name smartwaste --query 'Stacks[0].St
 python3 setup_bin.py --device bin02 --csr bin02.csr
 ```
 
-腳本只針對 bin02 Thing 建立憑證、附加堆疊的 bin02Policy 並啟用；如果 bin02 已附憑證則會停止，以免重複申請。下載 CloudShell 產生的 `bin02.crt`，傳到第二台 RPi 的 `~/.smartwaste/device.crt`，私鑰則保留在該 RPi 的 `~/.smartwaste/private.key`。第二台 bridge 要用 `--device bin02`；Arduino 使用同一份 D7 超聲波、D9 servo 程式。2026-12-20 已以 `--empty 12 --floor 16` 成功完成 bin02 倒桶任務，cloud 記錄 `dump_state=completed`、`status=completed`；這兩個距離仍須明寫，程式預設不同。`monitor01` 是同一套 Cognito 帳號，不必為 bin02 再建立一個。
+腳本只針對 bin02 Thing 建立憑證、附加堆疊的 bin02Policy 並啟用；如果 bin02 已附憑證則會停止，以免重複申請。下載 CloudShell 產生的 `bin02.crt`，傳到第二台 RPi 的 `~/.smartwaste/device.crt`，私鑰則保留在該 RPi 的 `~/.smartwaste/private.key`。第二台 bridge 要用 `--device bin02`；Arduino 使用同一份 D7 超聲波、D9 servo 程式。2026-12-20 曾以 `--empty 12 --floor 16` 成功完成 bin02 倒桶任務；那是舊版參數。現行 bridge 已移除 `--floor`，bin02 預設空桶距離為 11.5 cm。`monitor01` 是同一套 Cognito 帳號，不必為 bin02 再建立一個。
 
 ## 對接後倒桶流程（2026-12-19）
 
-現有 `POST /collect` 是使用者的高階收運請求，不提供直接開底板的 HTTP API。請求現在可能先回傳 `queued`，待車空閒才派發。模擬方在 `smartwaste/tasks/events` 回報 `docked`，cloud 核對 `task_id` 與 `target` 後向 `smartwaste/bins/{bin_id}/command` 發 `empty`。垃圾桶在既有 status topic 回報 `dump_result=completed` 或 `failed`（失敗附 `reason`）。完成後 cloud 向車端 command topic 發 `center`，失敗時發 `abort`。倒桶待回報逾時 45 秒會將任務標成 `failed`；排程每分鐘檢查一次。到集中地後仍須等實體 Servo 4 倒垃圾結果，完整訊息格式見根目錄 [HANDOFF.md](../HANDOFF.md)。
+現有 `POST /collect` 是使用者的高階收運請求，不提供直接開底板的 HTTP API。請求現在可能先回傳 `queued`，待車空閒才派發。模擬方在 `smartwaste/tasks/events` 回報 `docked`，cloud 核對 `task_id` 與 `target` 後向 `smartwaste/bins/{bin_id}/command` 發 `empty`。垃圾桶在既有 status topic 回報 `dump_result=completed` 或 `failed`（失敗附 `reason`）。完成後 cloud 向車端 command topic 發 `center`，失敗時發 `abort`。桶端開啟後等待 `fill_level == 0`，最多 40 秒，再保持開啟 1 秒並關閉；cloud 等待桶回報的期限已延長為 90 秒，須部署新版 stack；排程每分鐘檢查一次。到集中地後仍須等實體 Servo 4 倒垃圾結果，完整訊息格式見根目錄 [HANDOFF.md](../HANDOFF.md)。
 
 這一輪沒有修改 `car/`。CloudShell 上傳新版 `stack.json` 與 [simulate_car.py](simulate_car.py)，部署堆疊後，先執行 `python3 simulate_car.py --bin-id bin01 --event idle` 模擬車端在線，再透過已驗證的 Cognito 帳號呼叫 `POST /collect` 建立任務，取得 `task_id`。測試腳本請勿與 SmartWaste Home 同時使用。執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event docked` 模擬對接；垃圾桶完成後，執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event center-arrived`。實體垃圾車 RPi 的 `car_dumper/bridge.py` 在收到 `unload` 後控制 Servo 4 並回報結果，cloud 才結束任務。桶端需先啟動 `bridge.py --endpoint HOST`。
 
