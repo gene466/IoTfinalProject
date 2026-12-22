@@ -7,12 +7,26 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import subprocess, shutil
 
 FPS = 20
+COST_PER_METER = 0.4
+CHARGE_PER_SECOND = 1.0
 
 ROOT = Path(__file__).resolve().parent
 COMMAND = "smartwaste/car/car01/command"
 STATUS = "smartwaste/car/car01/status"
 EVENT = "smartwaste/tasks/events"
 TARGET = {"bin01": "b1", "bin02": "b2"}
+
+
+ROOMS = tuple(f"b{i}" for i in range(1, 13))
+DIRECTION = {"bin01": "left", "bin02": "right"}
+
+
+def valid_expiry(msg, limit):
+    try:
+        expires = datetime.fromisoformat(msg["expires_at"].replace("Z", "+00:00"))
+        return 0 < (expires - utc()).total_seconds() <= limit
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False
 
 
 def trajectory(start, end):
@@ -39,10 +53,15 @@ def stamp():
 class Vehicle:
     def __init__(self, publish):
         self.publish = publish
+        self.battery = 100.0
+        self.last_tick = None
         self.origin = "base"
         self.dist_before = 0
         self.phase = "idle"
         self.task = self.target = ""
+        self.pending = []
+        self.schedule_at = ""
+        self.room = ""
         self.frames = []
         self.index = 0
         self.seen = set()
@@ -78,6 +97,18 @@ class Vehicle:
         if not isinstance(msg, dict):
             return
         op, tid, binid = (msg.get(k) for k in ("command", "task_id", "target"))
+        if op == "schedule":
+            at = msg.get("timestamp")
+            stops = msg.get("stops")
+            if isinstance(at, str) and at > self.schedule_at and isinstance(stops, list):
+                self.schedule_at = at
+                self.pending = [
+                    (stop.get("room") or TARGET[stop["target"]])
+                    for stop in stops if isinstance(stop, dict)
+                    and stop.get("target") in tuple(TARGET)
+                    and stop.get("room") in (None, *ROOMS)
+                ]
+            return
         if (
             not isinstance(tid, str)
             or not tid
@@ -85,28 +116,25 @@ class Vehicle:
             or binid not in TARGET
         ):
             return
-        if op == "collect":
+        if op in ("collect", DIRECTION[binid]):
             if self.phase not in ("idle", "done") or tid in self.seen:
                 return
-            try:
-                expires = datetime.fromisoformat(
-                    msg["expires_at"].replace("Z", "+00:00")
-                )
-                if not 0 < (expires - utc()).total_seconds() <= 35:
-                    return
-            except (KeyError, ValueError, TypeError, AttributeError):
+            room = msg.get("room", TARGET[binid])
+            if room not in ROOMS or not valid_expiry(msg, 35):
                 return
+            self.room = room
+            self.pending = []
             self.seen.add(tid)
             self.task, self.target = tid, binid
             self.index = 0
             self.frames = []
             self.log = []
-            self.record("↓ collect · " + binid)
+            self.record("↓ " + op + " · " + binid + " → " + room)
             self.move("drive", now)
             self.event("accepted")
             try:
-                self.frames = trajectory(self.origin, TARGET[binid])
-                self.delivery = trajectory(TARGET[binid], "out")
+                self.frames = trajectory(self.origin, room)
+                self.delivery = trajectory(room, "out")
                 self.trip_length = self.frames[-1]["dist"]
                 self.dist_before = 0
             except Exception as e:
@@ -115,11 +143,20 @@ class Vehicle:
             self.since = now
             self.event("in_progress")
         elif (tid, binid) == (self.task, self.target) and self.phase == "wait":
-            if op == "depart" and now - self.since < 45:
-                self.record("↓ depart · 倒桶完成")
+            if (op == "depart" or (op == "center" and valid_expiry(msg, 610))) and now - self.since < 45:
+                self.record("↓ " + op + " · 倒桶完成")
                 self.move("dumped", now)
             elif op == "abort":
                 self.record("↓ abort · 倒桶失敗")
+                self.move("failed", now)
+
+        elif (tid, binid) == (self.task, self.target) and self.phase == "unload":
+            if op == "unload_complete":
+                self.record("↓ unload_complete · 草坪卸貨完成")
+                self.origin = "out"
+                self.move("done", now)
+            elif op == "unload_failed":
+                self.record("↓ unload_failed · " + str(msg.get("reason", "卸貨失敗")))
                 self.move("failed", now)
 
     def fail(self, reason, now):
@@ -128,12 +165,25 @@ class Vehicle:
         if self.ready:
             self.event("failed", reason=reason)
 
+    @property
+    def charging(self):
+        return self.phase in ("idle", "done") and self.battery < 100
+
+    def advance(self, dt):
+        previous = self.frames[self.index]["dist"]
+        self.index = min(len(self.frames) - 1, int(dt * FPS))
+        meters = self.frames[self.index]["dist"] - previous
+        self.battery = max(0, self.battery - meters * COST_PER_METER)
+
     def tick(self, now):
         if not self.ready:
             return
+        if self.charging and self.last_tick is not None:
+            self.battery = min(100, self.battery + (now - self.last_tick) * CHARGE_PER_SECOND)
+        self.last_tick = now
         dt = now - self.since
         if self.phase == "drive":
-            self.index = min(len(self.frames) - 1, int(dt * FPS))
+            self.advance(dt)
             if self.index == len(self.frames) - 1:
                 self.move("settle", now)
         elif self.phase == "settle" and dt >= 0.8:
@@ -148,20 +198,25 @@ class Vehicle:
             self.index = 0
             self.move("back", now)
         elif self.phase == "back":
-            self.index = min(len(self.frames) - 1, int(dt * FPS))
+            self.advance(dt)
             if self.index == len(self.frames) - 1:
                 self.move("unload", now)
-                self.record("戶外大桶卸貨")
-        elif self.phase == "unload" and dt >= 1.6:
-            self.event("completed")
-            self.origin = "out"
-            self.move("done", now)
+                self.event("center_arrived", location="out")
+                self.record("草坪大垃圾桶卸貨")
+        elif self.phase == "unload" and dt >= 45:
+            # Cloud owns the 30 s hardware deadline. Never infer success locally.
+            self.record("未收到卸貨結果，請檢查雲端任務")
+            self.move("failed", now)
         if now - self.last_beat >= 7:
             idle = self.phase in ("idle", "done")
             self.publish(
                 STATUS,
                 dict(
                     device_id="car01",
+                    viewer="home",
+                    battery_level=round(self.battery, 1),
+                    charging=self.charging,
+                    location=self.origin if idle else ("out" if self.phase == "unload" else self.room),
                     status="idle" if idle else self.phase,
                     task_id=None if idle else self.task,
                     timestamp=stamp(),
@@ -174,6 +229,10 @@ class Vehicle:
             phase=self.phase,
             task=self.task,
             target=self.target,
+            battery_level=round(self.battery, 1),
+            charging=self.charging,
+            pending=self.pending,
+            room=self.room,
             index=self.index,
             online=self.ready,
             log=self.log,
@@ -246,6 +305,10 @@ def main():
     p.add_argument("--no-browser", action="store_true")
     args = p.parse_args()
     inbox = queue.Queue()
+    if args.live:
+        for name in ("device.crt", "private.key", "AmazonRootCA1.pem"):
+            if not (args.keys / name).is_file():
+                p.error(f"Missing {args.keys / name}. See README.md section 4 (car01).")
     if args.live and not shutil.which("node"):
         p.error("Install Node.js 20+ before starting live mode.")
     url = f"http://127.0.0.1:{args.port}"

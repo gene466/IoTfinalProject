@@ -4,9 +4,9 @@
 
 新版 cloud 接受網頁模擬方以 `car01` 身分在 `smartwaste/tasks/events` 發的兩個到站事件：桶邊對接完成送 `docked`，中央集中地到達送 `center_arrived`。前者會讓 cloud 對指定桶發 `empty`；桶回報 `dump_result=completed` 後，cloud 對車端 command topic 發 `center`。後者只有在桶確實完成時才會獲准，cloud 發 `unload` 到 `smartwaste/car/car01/command`，由網頁及獨立的實體垃圾車 RPi 同時訂閱。實體 RPi 的 [car_dumper/bridge.py](../car_dumper/bridge.py) 固定時間控制 Servo 4 開 90°、關 0°，並在 `smartwaste/car/car01/unload/status` 回報 `result=completed/failed`。cloud 收到完成結果才把 task 標為 `completed`，並在 car command topic 發 `unload_complete` 讓網頁顯示結果。網頁模擬方不再自行發 `completed`；最後只需送新的 `idle` 心跳以接下一筆任務。實體端沒有超聲波，完成只代表已下達關閉命令。完整訊息格式在 [HANDOFF.md](../HANDOFF.md)。
 
-`SmartWaste_Home/` 目前仍用舊的 `collect/depart/completed`，這次沒有修改它；須由模擬方依 HANDOFF 接入。cloud 的 `simulate_car.py --event docked` 與 `--event center-arrived` 可在網頁尚未更新時測試。獨立垃圾車 RPi 憑證的設定見 [car_dumper/README.md](../car_dumper/README.md)。
+獨立垃圾車 RPi 憑證的設定見 [car_dumper/README.md](../car_dumper/README.md)。
 
-## 優先級待辦與派車（待車端接入）
+## 優先級待辦與派車（SmartWaste Home）
 
 bin01（左桶）或 bin02（右桶）回報 `fill_level >= 95` 時，cloud 為該桶建立一筆持久化待辦；後續讀值更新其優先級，不會因心跳重複建立任務。自動優先級預設為 `100 × 2^((fill_level - 95) / 5)`，95% 是 100 分、100% 是 200 分。`POST /collect` 也進入同一個待辦表，手動優先級預設 150 分；可用 CloudFormation 的 `ManualPriority`、`PriorityDoubling` 參數調整。兩種來源若指向同一個尚未執行的桶，會合併為一筆任務，取較高優先級。
 
@@ -30,9 +30,9 @@ python3 setup_bin.py --device bin02 --csr bin02.csr
 
 現有 `POST /collect` 是使用者的高階收運請求，不提供直接開底板的 HTTP API。請求現在可能先回傳 `queued`，待車空閒才派發。模擬方在 `smartwaste/tasks/events` 回報 `docked`，cloud 核對 `task_id` 與 `target` 後向 `smartwaste/bins/{bin_id}/command` 發 `empty`。垃圾桶在既有 status topic 回報 `dump_result=completed` 或 `failed`（失敗附 `reason`）。完成後 cloud 向車端 command topic 發 `center`，失敗時發 `abort`。倒桶待回報逾時 45 秒會將任務標成 `failed`；排程每分鐘檢查一次。到集中地後仍須等實體 Servo 4 倒垃圾結果，完整訊息格式見根目錄 [HANDOFF.md](../HANDOFF.md)。
 
-這一輪沒有修改 `car/`。CloudShell 上傳新版 `stack.json` 與 [simulate_car.py](simulate_car.py)，部署堆疊後，先執行 `python3 simulate_car.py --bin-id bin01 --event idle` 模擬車端在線，再透過已驗證的 Cognito 帳號呼叫 `POST /collect` 建立任務，取得 `task_id`。目前 Flutter App 的派車按鈕仍是模擬，不能建立真實任務。執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event docked` 模擬對接；垃圾桶完成後，執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event center-arrived`。實體垃圾車 RPi 的 `car_dumper/bridge.py` 在收到 `unload` 後控制 Servo 4 並回報結果，cloud 才結束任務。桶端需先啟動 `bridge.py --endpoint HOST`。
+這一輪沒有修改 `car/`。CloudShell 上傳新版 `stack.json` 與 [simulate_car.py](simulate_car.py)，部署堆疊後，先執行 `python3 simulate_car.py --bin-id bin01 --event idle` 模擬車端在線，再透過已驗證的 Cognito 帳號呼叫 `POST /collect` 建立任務，取得 `task_id`。測試腳本請勿與 SmartWaste Home 同時使用。執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event docked` 模擬對接；垃圾桶完成後，執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event center-arrived`。實體垃圾車 RPi 的 `car_dumper/bridge.py` 在收到 `unload` 後控制 Servo 4 並回報結果，cloud 才結束任務。桶端需先啟動 `bridge.py --endpoint HOST`。
 
-本目錄獨立於 Flutter。所有指令在專案根目錄 IoTfinalProject 執行，AWS 操作則在 CloudShell 執行。初版支援手動派車，手機 UI 仍使用模擬資料。
+本目錄獨立於 Flutter。所有指令在專案根目錄 IoTfinalProject 執行，AWS 操作則在 CloudShell 執行。Flutter 連線與車端設定見 [SmartWaste Home](../SmartWaste_Home/README.md)。POST /collect 可額外指定 room（b1 至 b12）。車端心跳帶 viewer=home 時，後端回傳 schedule。抵達草坪的 center_arrived 事件帶 location=out、原 target 和 task_id，雲端核對室內倒桶完成後記錄時間。
 
 ## 第一次部署到 AWS
 
@@ -78,7 +78,7 @@ cloud/.venv/Scripts/cfn-lint.exe cloud/stack.json
 | smartwaste/bins/{bin_id}/status | 垃圾桶回報容量，80% 起標示 full |
 | smartwaste/car/car01/status | 小車回報 status、task_id、location 和 battery_level。無電量感測時可傳 null |
 | smartwaste/car/car01/command | 小車訂閱指令，以 `(task_id, command)`／任務階段去重且拒絕過期指令 |
-| smartwaste/tasks/events | 小車回報 accepted、in_progress、completed 或 failed |
+| smartwaste/tasks/events | 小車回報 accepted、in_progress、docked、center_arrived 或 failed |
 
 GET /bins、GET /vehicle、GET /requests 和 GET /tasks/{task_id} 查詢狀態。POST /collect 接收 {"bin_id":"bin01"}。首次受理回傳 202，狀態可能是 `queued` 或 `requested`；重試同一次請求務必沿用 Idempotency-Key，命中既有任務時回傳 200。DELETE /requests/{bin_id} 只可取消 `queued`，取消後任務狀態為 `cancelled`。503 delivery_uncertain 附 task_id，應查詢任務。
 

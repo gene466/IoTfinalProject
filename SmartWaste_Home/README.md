@@ -1,36 +1,28 @@
 # SmartWaste Home ｜ 三層住宅清運車
 
-## 1. 本機互動
+## 1. Demo 操作
 
-打開 web/index.html 即可操作。單檔 SmartWaste_Home.html 內容相同，已內含 Three.js 和地圖。使用支援 WebGL 2 的 Chrome 或 Edge，不用安裝任何套件。它在瀏覽器內即時計算車輛行進，無網路時仍可用，也不會發送硬體訊號。
+- 先依 [Cloud 部署說明](../cloud/README.md) 在雪梨區更新現有 smartwaste 堆疊，使用本次的 `cloud/stack.json`。新版支援房間選擇、待辦同步、電量、充電與草坪卸貨紀錄。舊版可能忽略房間並派往預設位置。
+- 從 CloudFormation Outputs 取得 ApiUrl 與 ClientId，替換下方值。在 iot_final_project 目錄啟動 Flutter，使用現有 Cognito 帳號登入。省略 API_URL 會進入獨立的離線版，無法派車到 AWS。
 
-|想做的事|操作|
-|---|---|
-|試跑一趟|預設玄關 → 客廳 → 戶外，按「開始清運」。可用 2× 或 4×。|
-|任意桶到另一個桶|先選「出發位置」，此時會清空原路線。取消「最後送往戶外大垃圾桶」，再選目標房間並出發。|
-|多站收運|在右側分樓層依序點選房間，或直接點地圖標籤。再次選取或按 × 可移除。勾選自動送往戶外會在最後一個房間後接上大桶。|
-|途中突然換目標|車子行駛中或暫停時點選另一房間。當下位置與已載垃圾會保留，待辦站點會換成新目標及所選的戶外終點。|
-|沿原路退一段|按「退回 1.5 m」。若本段不足 1.5 m，就退到本段起點或最近一次出梯處。退完會停下，點下一個房間即可出發。|
-|倒車到別處|按「倒車改道」再點房間標籤、右側房間按鈕或地圖空地。車尾朝行進方向，靠站後轉正。|
-|走到任意空地|按「指定位置」後點選可通行地面，抵達後會停在該處。太靠近牆或家具的點會被拒絕。|
-|調整視角|拖曳旋轉、右鍵平移、滾輪縮放。左側樓層按鈕固定檢視某一樓，「自動」恢復跟隨切層。外觀模式只看房子外部。|
-|重新排練|重設會回到所選出發點，清空里程、貨物和待辦站點。|
+~~~powershell
+flutter run -d chrome --web-port=5050 --dart-define=API_URL=https://你的ApiUrl主機 --dart-define=CLIENT_ID=你的ClientId --dart-define=AWS_REGION=ap-southeast-2
+~~~
 
-建議演示一次 1F 餐廳 → 3F 客房 → 2F 休閒室 → 戶外。升降梯運作中若改道，會先抵達原訂樓層，接著重新選路。移動時綠色線是當下規劃結果，實際導航只讀地圖。車尾的袋子代表有載貨，左下數字為模擬收運次數。戶外卸貨為模擬。
+- 依第 4、5 節啟動車與桶。App 先選實體桶，再選本趟的樓層房間並確認。每趟前往一間房，再到草坪大桶卸貨。可安排另一桶排隊，只有尚未指派的待辦可取消。滿 95% 的桶會由雲端自動排程，啟動 live.bat 前就應做好接料準備。
+- SmartWaste_Home.html 與 web/index.html 是相同的唯讀地圖。直接開檔能預覽地圖，點頁面連結可進入 live.bat 提供的即時畫面。可旋轉、平移、縮放、跟車、切換樓層或外觀。排程隨車輛心跳更新，順序依雲端優先級，離線桶暫時跳過。
+- 車端啟動時滿電，每公尺扣 0.4 個百分點。玄關或草坪站待命每秒充 1 個百分點，上限 100%。電量低於 20% 時雲端會保留待辦，等下一次符合門檻的待命心跳。電量不跨程序保存。
 
 ## 2. 地圖與演算法
 
 nav.mjs 同時定義障礙物與場景尺寸。每層 12 × 9.2 公尺，樓高 3.15 公尺。室內區域有 12 個靠站點，另外有玄關及戶外，共 14 個。樓層、家具和車身比例為展示假設。
 
 - 已知靜態地圖。以 20 cm 網格執行八方向 A*，代價為路徑距離，啟發式為到終點的直線距離。障礙物外擴 38 cm，檢查移動線段，再以視線可達性簡化折線。跨層必經升降梯。室外限定走步道。
-- 本機模式每次指定目標時從當前位置計算路徑。以不超過 20 ms 的時間步更新朝向、速度和位置。最高速度 1.35 m/s，可原地轉向，模擬掃地機器人的運動方式。沒有使用黑膠帶、相機辨識、SLAM 或動態感測。車子保留原外觀，轉向運動不代表實車的最小迴轉半徑。
-- 升降梯、房門通行、垃圾裝載與戶外卸貨都用虛擬狀態表示。出發位置選單用來布置新的排練，行駛中請用改道功能。
+- server.py 用 Node.js 執行 segment.mjs，每 50 ms 一幀。升降梯與車輛運動為模擬。室內倒桶與戶外卸貨由實體裝置回報，啟動前請先依 [卸貨裝置說明](../car_dumper/README.md) 設定 car01-dumper。
 
 ## 3. 連線模式
 
-原 App 派車 → Cloud → 本機 car01 → 到站後向 Cloud 發送 docked → 實體桶回報倒完 → Cloud 發送 depart → 車抵達戶外並模擬卸貨 → completed。網站與 Flutter 分開執行。連線頁面不提供本機派車、倒退和改道按鈕，以保持原任務與實體桶一致。
-
-原有後端支援 bin01、bin02，因此先將兩者設為 1F 廚房、1F 餐廳。其他 10 個桶只用於本機排練。若現場要演示跨樓層，可將 server.py 頂部 TARGET 的值由 b1、b2 改成其他靠站 ID 後重啟，不需調整實體桶的 AWS 名稱。每個實體桶只配對一個虛擬位置。
+bin01 預設廚房，bin02 預設餐廳。手動派車可把任一桶的本趟靠站位置指定為下列 12 間房之一。自動任務用預設位置。實際打開的是選定的實體桶。
 
 |樓層|靠站 ID 依序排列|
 |---|---|
@@ -68,11 +60,11 @@ explorer.exe "$HOME\.smartwaste-car"
 python3 setup_car.py
 ~~~
 
-3. 下載新產生的 device.crt 到同一個 .smartwaste-car 目錄。腳本只使用 ap-southeast-2 的 smartwaste，若已有 car01 憑證會停止，請先找原持有人確認。註冊中途失敗時，先用輸出的 certificate ID 在 IoT Core 核對綁定及啟用狀態，避免重建。預設 endpoint 取自 main/trashcan/README.md。若與 CloudShell 顯示不同，啟動時加 --endpoint 主機名稱。
+3. 下載新產生的 device.crt 到同一個 .smartwaste-car 目錄。腳本只使用 ap-southeast-2 的 smartwaste，若已有 car01 憑證會停止，請先找原持有人確認。註冊中途失敗時，先用輸出的 certificate ID 在 IoT Core 核對綁定及啟用狀態，避免重建。預設 endpoint 取自 trashcan/README.md。若與 CloudShell 顯示不同，啟動時加 --endpoint 主機名稱。
 
 ## 5. 正式 Demo
 
-1. 確認電腦自動校時、網路允許 TLS 8883。依原本 main/trashcan/README.md 啟動兩台 bridge，bin01 用 --empty 13 --floor 14.9，bin02 用 --empty 12 --floor 16。依現場實際硬體校正。確認 App 顯示桶子在線。
+1. 確認電腦自動校時、網路允許 TLS 8883。依原本 trashcan/README.md 啟動兩台 bridge，bin01 用 --empty 13 --floor 14.9，bin02 用 --empty 12 --floor 16。依現場實際硬體校正。確認 App 顯示桶子在線。
 2. 請先關閉使用相同連接埠的其他版本，執行 live.bat 或以下指令。
 
 ~~~powershell
@@ -80,24 +72,22 @@ python3 setup_car.py
 ~~~
 
 3. 確認打開的是 http://127.0.0.1:8765/ ，右上顯示「AWS IoT 已連線」，側欄顯示「等待 App 派車」。這代表 MQTT 訂閱已成功。等待 App 刷新 car01 的 idle 心跳後，從 App 選一個桶派車。畫面沒有派車按鈕。**只要 live 程式仍在執行，即使關閉頁籤也會處理派車**。停止接單請在任務結束後用 Ctrl+C。
-4. 出發時會收到 collect，送 accepted 和 in_progress。畫面停在目標並穩定 0.8 秒後，車端送 docked。Cloud 下達 empty，實體桶完成後回報 dump_result。Cloud 核對後送 depart。車端只接收符合 task_id 及 target 的 depart 才顯示倒桶完成並前往戶外。戶外卸貨後送 completed 和新 idle 心跳。下一筆派車要等 App 更新，車子會從戶外出發。
-5. 未收到 depart 時不會自動成功。等候 45 秒、收到 abort、定位失敗或行駛中斷線，車會停住。檢查下方訊號紀錄、終端和 App 的任務狀態。確認底板安全關閉、Cloud 任務已結束，再重新啟動模擬器。連線中斷時 Cloud 可能需要等待既有超時機制清除任務。不要重送 empty 或用舊測試腳本強行完成。
+4. 出發時會收到 left 或 right，送 accepted 和 in_progress。畫面停在目標並穩定 0.8 秒後，車端送 docked。Cloud 下達 empty，實體桶完成後回報 dump_result。Cloud 核對後送 center。車端只接收符合 task_id 及 target 的 center 才顯示倒桶完成並前往戶外。抵達草坪時送 center_arrived，雲端記錄 unloading_at 和 unloading_location，再發 unload 給實體卸貨裝置。收到同任務的 unload_complete 才回報 idle。收到 unload_failed 或等待 45 秒未收到結果會停車，請核對設備與雲端任務。
+5. 未收到 center 時不會自動成功。等候 45 秒、收到 abort、定位失敗或行駛中斷線，車會停住。檢查下方訊號紀錄、終端和 App 的任務狀態。確認底板安全關閉、Cloud 任務已結束，再重新啟動模擬器。連線中斷時 Cloud 可能需要等待既有超時機制清除任務。不要重送 empty 或用舊測試腳本強行完成。
 
 ### MQTT 對照
 
 |方向|Topic|內容|
 |---|---|---|
-|訂閱|smartwaste/car/car01/command|collect、depart、abort|
-|發佈|smartwaste/car/car01/status|每 7 秒及狀態轉換時的心跳|
-|發佈|smartwaste/tasks/events|accepted、in_progress、docked、completed、failed|
+|訂閱|smartwaste/car/car01/command|left、right、center、abort、unload、unload_complete、unload_failed、schedule（相容舊 collect、depart）|
+|發佈|smartwaste/car/car01/status|每 7 秒及狀態轉換時回報 battery_level 和 charging|
+|發佈|smartwaste/tasks/events|accepted、in_progress、docked、center_arrived、failed|
 
-TLS 雙向憑證，client ID car01，QoS 1，retain 關閉。只接受未過期的 collect，執行期間依 task_id 去重。車端不直接控制伺服馬達，也沒有訂閱桶端遙測的權限。等待倒桶代表已發出 docked，無法藉此得知底板的即時角度。MQTT PUBACK 代表 broker 接收，最後任務狀態請以 Cloud 為準。
+TLS 雙向憑證，client ID car01，QoS 1，retain 關閉。只接受未過期的派車指令，執行期間依 task_id 去重。車端不直接控制伺服馬達，也沒有訂閱桶端遙測的權限。等待倒桶代表已發出 docked，無法藉此得知底板的即時角度。MQTT PUBACK 代表 broker 接收，最後任務狀態請以 Cloud 為準。
 
 ## 6. 測試及開發
 
-- 本機排練由 app.js 在瀏覽器逐步呼叫 nav.mjs。scene.js 負責 3D 模型和鏡頭。連線模式由 server.py 在收到 collect 後以 Node.js 執行 segment.mjs，同一份導航程式算出去程及戶外運送兩段，依 20 Hz 時間軸執行。確認位置、朝向與停止條件後才允許到站。第二段必須等相同任務和相同桶的 depart。實體端能確認室內底板回報，戶外沒有獨立感測器。
-- node test.mjs 可驗證 182 個不同起終點組合與 100 次改道。Python 測試使用原專案的 validation/backend.py 與 validation/dump_cycle.py，透過 moto 和模擬讀值執行，不連真正 AWS。
-- 修改 JS 或地圖後，請在資料夾執行 npm install 和 npm run build 更新 web/index.html。正式模式會讀取本機 nav.mjs，修改後必須同步重建畫面。
+測試直接使用 ../cloud/backend.py 與 ../trashcan/dump_cycle.py，透過 moto 和模擬讀值執行，無須連線 AWS。修改前端後在 SmartWaste_Home 執行 npm ci 和 npm run build，同步更新兩份 HTML。
 
 ~~~powershell
 node test.mjs
