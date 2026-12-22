@@ -12,6 +12,8 @@ from pathlib import Path
 CLIENT_ID = "car01-dumper"
 COMMAND_TOPIC = "smartwaste/car/car01/command"
 RESULT_TOPIC = "smartwaste/car/car01/unload/status"
+DEFAULT_CLOSE_ANGLE = 7.0
+DEFAULT_OPEN_OFFSET = 70.0
 
 
 def timestamp():
@@ -37,7 +39,7 @@ def parse_command(data, now=None):
 
 
 class Flap:
-    def __init__(self):
+    def __init__(self, close_angle, open_offset):
         from board import I2C
         from adafruit_pca9685 import PCA9685
         from adafruit_motor.servo import Servo
@@ -45,18 +47,20 @@ class Flap:
         self.pca = PCA9685(I2C(), address=0x60)
         self.pca.frequency = 50
         self.servo = Servo(self.pca.channels[4])
-        self.servo.angle = 0
+        self.close_angle = close_angle
+        self.open_angle = close_angle + open_offset
+        self.close()
 
     def unload(self, seconds):
         try:
-            self.servo.angle = 90
+            self.servo.angle = self.open_angle
             time.sleep(seconds)
         finally:
-            self.servo.angle = 0
+            self.close()
             time.sleep(1)
 
     def close(self):
-        self.servo.angle = 0
+        self.servo.angle = self.close_angle
 
 
 def result(command, outcome, reason=None):
@@ -73,15 +77,24 @@ def main():
     parser.add_argument("--endpoint", help="AWS IoT Data-ATS hostname")
     parser.add_argument("--certs", type=Path, default=Path.home() / ".smartwaste-car-dumper")
     parser.add_argument("--open-seconds", type=float, default=3,
-                        help="fixed time at 90 degrees, default 3 seconds")
+                        help="fixed time at the open angle, default 3 seconds")
+    parser.add_argument("--close-angle", type=float, default=DEFAULT_CLOSE_ANGLE,
+                        help="Servo 4 closed angle in degrees, default 7")
+    parser.add_argument("--open-offset", type=float, default=DEFAULT_OPEN_OFFSET,
+                        help="degrees added to close angle when opening, default 70")
     parser.add_argument("--test-servo", action="store_true",
-                        help="run one local 90/0 degree cycle without MQTT")
+                        help="run one local open/close cycle without MQTT")
     args = parser.parse_args()
     if not 0.5 <= args.open_seconds <= 10:
         parser.error("--open-seconds must be between 0.5 and 10")
+    if not 0 <= args.close_angle <= 180:
+        parser.error("--close-angle must be between 0 and 180")
+    if args.open_offset < 0 or args.close_angle + args.open_offset > 180:
+        parser.error("--open-offset must be nonnegative and open angle must not exceed 180")
     if args.test_servo:
-        Flap().unload(args.open_seconds)
-        print("Servo 4 local cycle complete", flush=True)
+        Flap(args.close_angle, args.open_offset).unload(args.open_seconds)
+        print(f"Servo 4 local cycle complete: open={args.close_angle + args.open_offset:g}°, "
+              f"close={args.close_angle:g}°", flush=True)
         return
     if not args.endpoint:
         parser.error("--endpoint is required unless --test-servo is used")
@@ -113,7 +126,7 @@ def main():
 
     client.on_connect = on_connect
     client.on_message = on_message
-    flap = Flap()
+    flap = Flap(args.close_angle, args.open_offset)
     state_file = args.certs / "last-result.json"
     try:
         previous = json.loads(state_file.read_text()) if state_file.exists() else None

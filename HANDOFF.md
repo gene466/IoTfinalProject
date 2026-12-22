@@ -1,6 +1,6 @@
 # IoTfinalProject 交接給下一位 Codex
 
-更新：2026-12-19。這份文件供換電腦後快速接續工作。Raspberry Pi 小車已能以相機追蹤黑色膠帶並選擇 Y 字支線；使用者已回報最新版本實車可以跑。下一階段可整理這次實測紀錄，再接 MQTT 派車、收垃圾、回站與倒垃圾。
+更新：2026-12-22。這份文件供換電腦後快速接續工作。Raspberry Pi 小車已能以相機追蹤黑色膠帶並選擇 Y 字支線；使用者已回報最新版本實車可以跑。雲端派車、垃圾桶倒桶與垃圾車 Servo 4 的 MQTT 介面已接入，詳見下方實測進度。
 
 ## 先知道的狀態
 
@@ -90,7 +90,7 @@ cloud 核對目前任務與目標桶後，下達 `{"command":"empty","task_id":"
 
 ## 待辦優先級與 left/right/center 控制訊息（2026-12-22）
 
-地圖由下方中央出發，左支線是 `bin01`（`eason`），右支線是 `bin02`（`b12901058`），中央為垃圾集中地。這次只改 cloud；`car/` 未改，車端仍須由同學接入。此前的「精確等於 95 才派車」與 `auto_latched`／80% 重置規則已由持久化待辦取代。**目前雲端尚未部署新版 stack**；以下描述是本機程式與待部署介面。
+地圖由下方中央出發，左支線是 `bin01`（`eason`），右支線是 `bin02`（`b12901058`），中央為垃圾集中地。這次只改 cloud；`car/` 未改，車端仍須由同學接入。此前的「精確等於 95 才派車」與 `auto_latched`／80% 重置規則已由持久化待辦取代。此版 stack 已部署；下方新章節記錄後續加上的集中地卸載流程。
 
 桶在 `smartwaste/bins/{bin_id}/status` 回報 `fill_level >= 95` 時，cloud 在 DynamoDB `Requests` 表為該桶建立一筆 `queued` 收運需求。每桶同時只有一筆有效需求，後續心跳更新容量與優先級；94% 跳到 96% 也會建立需求。自動優先級預設為 `100 × 2^((fill_level - 95) / 5)`，可用 CloudFormation 的 `PriorityDoubling` 參數調整倍增所需的百分點數。使用者 `POST /collect` 也加入同一個待辦表，其固定優先級預設為 150，可用 `ManualPriority` 參數調整。若同一桶已有待辦，手動請求會合併到現有 task，優先級取兩者較高值。這兩個數值是部署時的政策參數，目前沒有使用者個別的政策介面。
 
@@ -110,7 +110,7 @@ cloud 核對目前任務與目標桶後，下達 `{"command":"empty","task_id":"
 
 `GET /requests` 可查待辦表狀態；`DELETE /requests/{bin_id}` 只接受 `queued`，會把任務標為 `cancelled`。已指派／出發的任務不能透過此 API 取消，也沒有新增取消或回程命令。取消後即使讀值維持 95% 以上也不會立刻重建；先讀到低於 95%，之後再次達 95% 才算新一波。已完成任務同樣依新一波高讀值建立需求，不再使用 80% 門檻。手動 `POST /collect` 可隨時建立新需求。CloudFormation 範本由 `python cloud/build.py` 產生；三個 inline Lambda 的 Python 來源以標準函式庫 zlib/base85 壓縮，原始碼仍是 `cloud/backend.py`。
 
-## 模擬到站與實體垃圾車倒垃圾（2026-12-22，新版待部署）
+## 模擬到站與實體垃圾車倒垃圾（2026-12-22）
 
 垃圾車後輪驅動故障，循跡與前輪轉向可獨立短暫展示；實際前往桶邊與集中地由 `SmartWaste_Home/` 網頁模擬及人工搬運。**本輪沒有改 `SmartWaste_Home/` 或 `car/`**。`SmartWaste_Home/server.py` 目前仍使用舊 `collect/depart/completed`，模擬方須依下列介面更新，否則不能跑新版實體倒垃圾流程。使用者的收運請求仍走既有 cloud `POST /collect` 或桶的 95% 自動待辦；網頁不能直接叫桶或車的 servo 開啟。
 
@@ -132,7 +132,7 @@ cloud 只有在該 task 的 `dump_state=completed`、目前車與 task 相符時
 {"command":"unload","task_id":"<task_id>","command_id":"<task_id>","target":"bin01","expires_at":"<UTC + 30 秒>"}
 ```
 
-**網頁與實體垃圾車 RPi 都訂閱此 command topic**，因此網頁能顯示「雲端已允許倒垃圾」，而 RPi 的獨立 [car_dumper/bridge.py](car_dumper/bridge.py) 才操作收集裝置。RPi 必須使用獨立的 IoT Thing／憑證／MQTT client ID `car01-dumper`，不能與網頁共用 `car01` client ID 或私鑰。實體 Servo 4 的 90° 是開、0° 是關；RPi 收到有效 `unload` 後固定開啟 3 秒（可調），關閉後在 `smartwaste/car/car01/unload/status` 發：
+**網頁與實體垃圾車 RPi 都訂閱此 command topic**，因此網頁能顯示「雲端已允許倒垃圾」，而 RPi 的獨立 [car_dumper/bridge.py](car_dumper/bridge.py) 才操作收集裝置。RPi 使用獨立的 IoT Thing／憑證／MQTT client ID `car01-dumper`，不與網頁共用 `car01` client ID 或私鑰。實體 Servo 4 原以 90° 開、0° 關完成測試；為避免開啟時碰到相機、讓關閉位置離開 0° 端點，**新設定採用 77° 開、7° 關**。`--close-angle` 可調關閉角度，開啟角度為該值加 `--open-offset`（預設 70°）；使用者已確認新角度在實車關閉到位且開啟不碰相機。RPi 收到有效 `unload` 後固定開啟 3 秒（可調），關閉後在 `smartwaste/car/car01/unload/status` 發：
 
 ```json
 {"device_id":"car01-dumper","task_id":"<task_id>","command_id":"<task_id>","target":"bin01","result":"completed","timestamp":"<UTC>"}
@@ -143,3 +143,5 @@ cloud 只有在該 task 的 `dump_state=completed`、目前車與 task 相符時
 與先前版本相比，`docked` 可直接接在 `requested` 後，不必另外發 `accepted/in_progress`；新任務的 requested 等待到站時間改為 10 分鐘，出發命令本身仍須在 30 秒內接收。模擬方須拒絕過期命令，以 `(task_id, command)` 去重；重複送同一筆 `center_arrived` 時 cloud 只重送原 `unload`，實體 RPi 不得重複開 Servo 4。實體端沒有超聲波或關閉感測器，`completed` 僅代表程式已下達關閉命令。實體設定與憑證步驟見 [car_dumper/README.md](car_dumper/README.md)。
 
 **Demo 順序**：重新部署本輪 `cloud/stack.json` → 在垃圾車 RPi 依 `car_dumper/README.md` 建立獨立憑證、先本機測 Servo 4 再啟動 dumper bridge → 啟動 bin01/bin02 原本的 bridge → 啟動更新後的 `SmartWaste_Home` live 模式（或暫用 CloudShell 的 `cloud/simulate_car.py --event idle/docked/center-arrived`）→ 由 `POST /collect` 或桶 95% 建立待辦 → 看 `left/right` → 人工搬到目標桶並送 `docked` → 看桶開關與 `dump_state=completed`、收到 `center` → 人工搬到集中地並送 `center_arrived` → 看網頁收到 `unload`、實體 Servo 4 開 3 秒再關 → 看 `unload_complete` 及 task `status=completed` → 網頁送新 `idle`。循跡短展示可在這段流程前以現有 `car/main.py follow-line` 做，無需讓它承擔雲端訊號。
+
+2026-12-22 實測進度：新版 stack 已部署，`car01-dumper` 獨立憑證已簽發並安裝在 `trashcar@192.168.50.243`；橋接程式使用該憑證成功連上 AWS IoT。CloudShell 測試用 `unload` 命令讓 Servo 4 實際開啟再關閉，bridge 成功發出 `result=completed`。這筆測試沒有真實收運 task，因此尚未驗證整個 task 完成流程。雲端測試用的是舊 90°／0° 角度；其後單機實測確認新預設 77°／7° 適合目前機構。MQTT bridge 已以 `--close-angle 7 --open-offset 70 --open-seconds 3` 重啟並顯示連線成功。

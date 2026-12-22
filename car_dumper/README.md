@@ -1,6 +1,6 @@
 # 垃圾車 Servo 4 倒垃圾接收程式
 
-獨立於 `car/` 的循跡程式。PCA9685 位址 `0x60`、50 Hz，收集裝置接 **Servo 4**；命令 **90° 開、0° 關**。收到 cloud 核准的 `unload` 後固定開啟 3 秒（可用 `--open-seconds` 調整），關閉後回報結果。程式只設定 Channel 4，不控制後輪或轉向 Channel 7。Servo 4 的供電與機械角度仍需在實車確認。
+獨立於 `car/` 的循跡程式。PCA9685 位址 `0x60`、50 Hz，收集裝置接 **Servo 4**。關閉角度為 **7°**（`--close-angle`），開啟角度是關閉角度加 **70°**（`--open-offset`），因此預設開啟為 **77°**。收到 cloud 核准的 `unload` 後固定開啟 3 秒（可用 `--open-seconds` 調整），關閉後回報結果。程式只設定 Channel 4，不控制後輪或轉向 Channel 7。2026-12-22 實車單次測試已確認 7° 關閉到位、77° 開啟不碰相機。
 
 ## 第一次設定
 
@@ -31,15 +31,16 @@ curl -fsSL https://www.amazontrust.com/repository/AmazonRootCA1.pem \
 先讓收集裝置下方淨空，單獨測試 Channel 4：
 
 ```bash
-~/venvs/iotfinalproject-car/bin/python car_dumper/bridge.py --test-servo --open-seconds 1
+~/venvs/iotfinalproject-car/bin/python car_dumper/bridge.py \
+  --test-servo --close-angle 7 --open-offset 70 --open-seconds 1
 ```
 
-確認 90° 開、0° 關後，啟動 MQTT 接收程式：
+確認 77° 開、7° 關後，啟動 MQTT 接收程式。若仍需微調關閉位置，只改 `--close-angle`；開啟角度會維持比關閉角度多 70°。例如關閉 8° 就是開啟 78°。
 
 ```bash
 ~/venvs/iotfinalproject-car/bin/python car_dumper/bridge.py \
   --endpoint a1rn8zirl6fhth-ats.iot.ap-southeast-2.amazonaws.com \
-  --open-seconds 3
+  --close-angle 7 --open-offset 70 --open-seconds 3
 ```
 
 只有 `command=unload`、相符 `task_id/command_id`、有效 `target` 與未過期時間才會動作。程式不處理 `left/right/center`，可與短時間循跡演示分開啟動；若同時使用，兩個程序必須都維持 PCA9685 的 50 Hz 設定。完成後把最近一筆結果存於憑證目錄，MQTT QoS 1 重送相同任務時只重送結果，不再開底板。
