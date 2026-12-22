@@ -1,6 +1,6 @@
 # 智慧清運 Cloud
 
-## 優先級待辦與派車（待車端接入）
+## 優先級待辦與派車（SmartWaste Home）
 
 bin01（左桶）或 bin02（右桶）回報 `fill_level >= 95` 時，cloud 為該桶建立一筆持久化待辦；後續讀值更新其優先級，不會因心跳重複建立任務。自動優先級預設為 `100 × 2^((fill_level - 95) / 5)`，95% 是 100 分、100% 是 200 分。`POST /collect` 也進入同一個待辦表，手動優先級預設 150 分；可用 CloudFormation 的 `ManualPriority`、`PriorityDoubling` 參數調整。兩種來源若指向同一個尚未執行的桶，會合併為一筆任務，取較高優先級。
 
@@ -24,9 +24,9 @@ python3 setup_bin.py --device bin02 --csr bin02.csr
 
 現有 `POST /collect` 是使用者的高階收運請求，不提供直接開底板的 HTTP API。請求現在可能先回傳 `queued`，待車空閒才派發。車端在 `smartwaste/tasks/events` 回報 `docked`，cloud 核對 `task_id` 與 `target` 後向 `smartwaste/bins/{bin_id}/command` 發 `empty`。垃圾桶在既有 status topic 回報 `dump_result=completed` 或 `failed`（失敗附 `reason`）。完成後 cloud 向車端 command topic 發 `center`，失敗時發 `abort`。倒桶待回報逾時 45 秒會將任務標成 `failed`；排程每分鐘檢查一次。車端在收到 `center` 並完成運輸後再送 `completed`。完整訊息格式見根目錄 [HANDOFF.md](../HANDOFF.md)。
 
-這一輪沒有修改 `car/`。CloudShell 上傳新版 `stack.json` 與 [simulate_car.py](simulate_car.py)，部署堆疊後，先執行 `python3 simulate_car.py --bin-id bin01 --event idle` 模擬車端在線，再透過已驗證的 Cognito 帳號呼叫 `POST /collect` 建立任務，取得 `task_id`。目前 Flutter App 的派車按鈕仍是模擬，不能建立真實任務。執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event arrive` 會模擬 `accepted`、`in_progress`、`docked`。垃圾桶回報完成、看到車端 MQTT `center` 後，再執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event completed`。桶端需先上傳新 Arduino 程式並啟動 `bridge.py --endpoint HOST`。
+這一輪沒有修改 `car/`。CloudShell 上傳新版 `stack.json` 與 [simulate_car.py](simulate_car.py)，部署堆疊後，先執行 `python3 simulate_car.py --bin-id bin01 --event idle` 模擬車端在線，再透過已驗證的 Cognito 帳號呼叫 `POST /collect` 建立任務，取得 `task_id`。此腳本只用於單獨測試，請勿和 SmartWaste Home 同時使用。執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event arrive` 會模擬 `accepted`、`in_progress`、`docked`。垃圾桶回報完成、看到車端 MQTT `center` 後，再執行 `python3 simulate_car.py --task-id TASK_ID --bin-id bin01 --event completed`。桶端需先上傳新 Arduino 程式並啟動 `bridge.py --endpoint HOST`。
 
-本目錄獨立於 Flutter。所有指令在專案根目錄 IoTfinalProject 執行，AWS 操作則在 CloudShell 執行。初版支援手動派車，手機 UI 仍使用模擬資料。
+本目錄獨立於 Flutter。所有指令在專案根目錄 IoTfinalProject 執行，AWS 操作則在 CloudShell 執行。Flutter 連線與車端設定見 [SmartWaste Home](../SmartWaste_Home/README.md)。POST /collect 可額外指定 room（b1 至 b12）。車端心跳帶 viewer=home 時，後端回傳 schedule。抵達草坪的 unloading 事件須帶 location=out、原 target 和 task_id，雲端核對室內倒桶完成後記錄時間。
 
 ## 第一次部署到 AWS
 

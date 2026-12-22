@@ -28,13 +28,23 @@ class BackendTests(unittest.TestCase):
         b.ingest(dict(topic="smartwaste/" + topic, device_id=key,
                       timestamp=b.iso(t), **fields), t)
 
-    def api(self, key="POST /collect", token="a", task_id="", bin_id="bin01"):
+    def api(self, key="POST /collect", token="a", task_id="", bin_id="bin01", room=None):
         response = b.api_handler({
             "requestContext": {"authorizer": {"jwt": {"claims": {"sub": "test"}}}},
             "routeKey": key, "headers": {"idempotency-key": token},
-            "body": json.dumps({"bin_id": bin_id}),
+            "body": json.dumps({"bin_id": bin_id, "room": room}),
             "pathParameters": {"task_id": task_id, "bin_id": bin_id}}, None)
         return response["statusCode"], json.loads(response["body"])
+
+    def test_home_dispatch(self):
+        self.assertEqual(self.api(room="out")[0], 400)
+        code, task = self.api(room="b10")
+        self.assertEqual(code, 202)
+        self.assertEqual(self.publish.call_args.args[0]["room"], "b10")
+        self.assertEqual(self.api(room="b11")[0], 409)
+        self.send("tasks/events", b.CAR, 4, status="unloading", task_id=task["task_id"],
+                  target="bin01", location="out")
+        self.assertNotIn("unloading_at", b.read(task["task_id"], b.TASKS))
 
     def test_distance(self):
         self.send("bins/bin01/status", "bin01", 1, fill_level=80, distance_cm=11.2)

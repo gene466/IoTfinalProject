@@ -10,26 +10,21 @@ nav{top:20px;left:20px;padding:4px;gap:1px}nav button{height:35px;padding:0 13px
 #floors{top:82px;left:20px;padding:4px;display:grid;gap:3px}#floors button,.tools button{width:39px;height:37px;font-weight:600;font-size:14px;background:transparent}#floors .sel{background:#dcf4e9;color:#007353}.tools{bottom:20px;right:20px;display:grid;padding:3px}.tools button{font-size:21px}#expand{top:20px;right:20px;width:43px;height:43px}
 #tele{bottom:20px;left:20px;padding:13px 17px;display:flex;gap:18px;align-items:center;border-radius:14px}
 #tele b{display:block;font-size:17px;margin-top:4px;font-variant-numeric:tabular-nums}#tele small{font-size:11px}#tele div+div{border-left:1px solid var(--line);padding-left:16px}
-.tag{padding:4px 9px 4px 4px;border-radius:18px;transform:translate(-50%,-100%);font-size:12px;white-space:nowrap;gap:6px;color:#233937;background:white;z-index:1;font-weight:600}
+.tag{display:flex;align-items:center;pointer-events:none;padding:4px 9px 4px 4px;border-radius:18px;transform:translate(-50%,-100%);font-size:12px;white-space:nowrap;gap:6px;color:#233937;background:white;z-index:1;font-weight:600}
 .tag b{font-size:11px;border-radius:50%;height:22px;width:22px;background:#e8f3ee;color:#08745b;display:grid;place-items:center}.tag.queued,.tag.active{background:#087b5b;color:white}.tag.active:after{position:absolute;content:'';border:6px solid transparent;border-top-color:#087b5b;bottom:-12px;left:calc(50% - 6px)}.tag[data-point=out]{background:#1f3633;color:#fff}.tag[data-point=base]{transform:translate(-50%,42%)}.tag:hover{outline:2px solid #19af83}.tag:disabled{opacity:1}
 #msg{top:80px;left:50%;transform:translateX(-50%);background:#183430ec;color:white;padding:11px 15px;text-align:center;border:none;pointer-events:none}
 aside{padding:0 22px}section{padding:19px 0}h2{font-size:18px}.line{justify-content:space-between}.sub{font-size:13px;color:#647772;line-height:1.7;margin-top:9px}
-select{border:1px solid #dce4df;height:35px;min-width:68px;padding:0 8px}#start{width:65%;font-size:13px}#picker{margin-top:16px}#tabs{display:flex;gap:3px;background:#f0f3f2;border-radius:9px;padding:4px;margin:12px 0}
-#tabs button{flex:1;height:32px;background:transparent;font-weight:bold}#tabs button.sel{color:var(--green);background:white;box-shadow:0 1px 4px #0001}
-#targets{display:grid;grid-template-columns:1fr 1fr;gap:8px}#targets button{border:1px solid #dce4e0;padding:12px 6px;justify-content:flex-start;gap:9px;font-weight:600}
-#targets b{font:600 12px Arial;background:#edf1ef;color:#54675f;padding:6px;border-radius:6px;margin-left:4px}
-#targets .sel,#reverse.sel,#pick.sel{color:#087658;background:#edf9f3;border-color:#12815e}#targets .sel b{color:white;background:#07835d}
-#outside{display:flex;gap:6px;align-items:center;font-size:13px;margin-top:13px}input{width:16px;height:16px;accent-color:#087b5b}#queue{margin:12px 0;display:grid;max-height:173px;overflow:auto}
+#queue{margin:12px 0;display:grid;max-height:173px;overflow:auto}
 .stop{display:flex;align-items:center;gap:10px;min-height:34px;font-size:13px}.stop b{width:19px;height:19px;border-radius:50%;background:#e4f4ec;display:grid;place-items:center;color:var(--green);font:600 11px Arial}
-.stop button{margin-left:auto;font-size:17px;color:#7b8884}.stop small{margin-left:3px}#play{height:43px;flex:1;background:#077c5b;color:white;font-weight:bold;font-size:15px}#play:hover{background:#08654e}
-#reset{height:43px;border:1px solid var(--line);width:44px}#rate{height:43px}.ctrl{display:flex;gap:7px;margin-top:12px}.ctrl button{border:1px solid #dbe3e0;flex:1;height:41px;font-size:13px;font-weight:bold;gap:5px}.ctrl svg{width:16px}
-#hints{font-size:12px;line-height:1.68;color:#687a74;margin-top:10px}
+.stop small{margin-left:3px}
+#battery{color:var(--green);font-weight:600;margin-top:8px}
+#openLive{display:inline-block;margin-top:12px;color:var(--green)}
 #events{font-size:12px;color:#5f706b;line-height:1.9;white-space:pre-wrap;overflow-wrap:anywhere}dialog{max-width:min(455px,92vw);padding:25px;border:none;border-radius:15px;line-height:1.78;color:inherit}dialog::backdrop{background:#0e211e66}dialog p{margin-top:14px}#liveDesc{line-height:1.9;margin-top:15px}.warn{background:#feecdc;color:#aa4c1b}.tag[data-point=out].active{background:#087b5b}
-@media(max-height:805px){section{padding:13px 0}#tabs{margin:9px 0}#targets button{padding:8px 6px}#queue{max-height:112px}#tele{padding:9px 12px;bottom:12px;left:12px}}
+@media(max-height:805px){section{padding:13px 0}#queue{max-height:112px}#tele{padding:9px 12px;bottom:12px;left:12px}}
 @media(max-width:1100px){nav{left:10px;top:10px}nav button{padding:0 8px}#floors{left:10px;top:66px}#expand{right:10px;top:10px}.tag{font-size:11px}.tools{right:10px;bottom:10px}}
 @media(max-width:800px){header{height:56px;padding:0 12px;gap:5px}header b{font-size:18px}header strong{display:none}main{display:block;height:auto}#area{height:63dvh;min-height:455px}nav button{padding:0 6px;gap:4px;font-size:12px}nav svg{width:14px}#tele{left:9px;bottom:10px;padding:9px;gap:9px}#tele b{font-size:13px}#tele div+div{padding-left:9px}#floors button,.tools button{width:29px;height:30px;font-size:12px}.tag{padding:2px 5px;gap:3px}.tag b{display:none}.tag span{font-size:10px}aside{padding:0 18px}.badge{font-size:12px}#msg{top:61px;max-width:70%;font-size:12px}}
 #floors button{padding:0;font-size:13px;white-space:nowrap}#floors button:first-child{font-size:12px}</style>
-<header><svg viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="10" fill="#087b5b" stroke="none"/><path d="M8 12l10-5 10 5-10 5zM8 17l10 5 10-5M8 22l10 5 10-5" stroke="white" stroke-width="2.4"/></svg><b>SmartWaste</b><strong>智慧住宅清運</strong><span id="mode" class="push badge dot">本機模擬</span><button id="info" title="操作說明" data-icon="help"></button></header>
+<header><svg viewBox="0 0 36 36" fill="none"><rect width="36" height="36" rx="10" fill="#087b5b" stroke="none"/><path d="M8 12l10-5 10 5-10 5zM8 17l10 5 10-5M8 22l10 5 10-5" stroke="white" stroke-width="2.4"/></svg><b>SmartWaste</b><strong>智慧住宅清運</strong><span id="mode" class="push badge dot">地圖預覽</span><button id="info" title="操作說明" data-icon="help"></button></header>
 <main><div id="area"><canvas id="view"></canvas>
 <nav><button data-mode="map" data-icon="map">室內</button><button data-mode="top" data-icon="top">俯視</button><button data-mode="follow" data-icon="focus">跟車</button><button data-mode="house" data-icon="home">外觀</button></nav>
 <div class="card" id="floors"><button data-floor="-1">自動</button><button data-floor="2">3F</button><button data-floor="1">2F</button><button data-floor="0">1F</button></div>
@@ -38,19 +33,13 @@ select{border:1px solid #dce4df;height:35px;min-width:68px;padding:0 8px}#start{
 <div class="card" id="tele"><div><small>檢視樓層</small><b id="floorName">1F</b></div><div><small>車速 m/s</small><b id="speed">0.00</b></div><div><small>里程 m</small><b id="distance">0.00</b></div><div><small>載貨</small><b id="load">0 袋</b></div></div><div id="msg" hidden></div>
 </div>
 <aside><section><div class="line"><h2>清運任務</h2><span class="badge dot" id="status">待命中</span></div><p id="location" class="sub"></p>
-<div id="local" hidden><div class="line" id="picker"><label for="start">出發位置</label><select id="start"></select></div>
-<div id="tabs"><button>1F</button><button>2F</button><button>3F</button><button>戶外</button></div><div id="targets"></div>
-<label id="outside"><input type="checkbox" checked id="auto">最後送往戶外大垃圾桶</label></div>
-<div id="liveDesc" hidden>等待 App 派車</div></section>
+<div id="battery">電量　—</div><div id="liveDesc">等待 App 派車</div>
+<a id="openLive" href="http://127.0.0.1:8765/">啟動 live.bat 後開啟即時地圖</a></section>
 <section><div class="line"><h3>行駛路線</h3><small id="count"></small></div><div id="queue"></div>
-<div id="actions" hidden><div class="row"><button id="play">開始清運</button><button id="reset" data-icon="reset" title="回到出發位置"></button><select id="rate" aria-label="模擬速度"><option value=".5">0.5×</option><option selected value="1">1×</option><option value="2">2×</option><option value="4">4×</option></select></div>
-<div class="ctrl"><button id="undo" data-icon="back">退回 1.5 m</button><button id="reverse">倒車改道</button><button id="pick" data-icon="pin">指定位置</button></div>
-<p id="hints"></p></div></section>
+</section>
 <section><div class="line"><h3>行駛紀錄</h3><small>CAR 01</small></div><div id="events"></div></section>
 </aside></main>
 <dialog id="help"><div class="line"><h2>操作說明</h2><button onclick="this.closest('dialog').close()">關閉 ✕</button></div>
 <p>拖曳旋轉，右鍵平移，滾輪縮放。左側切換樓層，「自動」跟隨車輛所在樓層。「外觀」檢視整棟房子。</p>
-<p>本機模式可選任意出發點。依序點選房間加入路線，按 × 移除。出發後再點房間會立即改道，取代尚未抵達的各站。若要停在最後一間房，取消「最後送往戶外大垃圾桶」。</p>
-<p>「退回 1.5 m」沿剛走過的路退回並停車。「倒車改道」再點目的地，可讓車尾朝新路線行駛。「指定位置」可點地板上的可通行位置。搭梯中改道會先到原訂樓層。</p>
-<p>連線模式由 App 派車，只有兩個已配對的桶可觸發實體清運。戶外卸貨為虛擬動作。</p></dialog>
+<p>請從 App 選擇實體桶與房間。每趟等候該桶回報倒完，再送往戶外模擬卸貨。待辦依雲端優先順序顯示，離線桶會暫時跳過。</p></dialog>
 <script>/*APP*/</script></html>

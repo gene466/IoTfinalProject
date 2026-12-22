@@ -13,3 +13,5 @@ fs.writeFileSync(
     .readFileSync("layout.html", "utf8")
     .replace("/*APP*/", () => js.replace(/<\/script/gi, "<\\/script")),
 );
+
+fs.copyFileSync("web/index.html", "../SmartWaste_Home.html");

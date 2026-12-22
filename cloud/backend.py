@@ -16,7 +16,7 @@ REQUESTS = os.getenv("REQUEST_TABLE", "SmartWasteRequests")
 BINS = os.getenv("BIN_IDS", "bin01,bin02").split(",")
 CAR = "car01"
 END = {"completed", "failed", "cancelled"}
-STEPS = ["queued", "requested", "accepted", "in_progress", "completed"]
+STEPS = ["queued", "requested", "accepted", "in_progress", "unloading", "completed"]
 UTC = timezone.utc
 AUTO_LEVEL = Decimal(95)
 MANUAL_PRIORITY = Decimal(os.getenv("MANUAL_PRIORITY", "150"))
@@ -170,7 +170,8 @@ def dispatch(now):
                 break
             try:
                 publish(dict(command=DIRECTIONS[request["bin_id"]], task_id=task["task_id"],
-                             target=request["bin_id"], expires_at=expires))
+                             target=request["bin_id"], expires_at=expires,
+                             **({"room": task["room"]} if task.get("room") else {})))
             except Exception:
                 # Delivery may have succeeded before the timeout. Keep the reservation.
                 return task["task_id"], False
@@ -182,12 +183,14 @@ def dispatch(now):
         "TransactWriteItems")
 
 
-def queue_request(target, task_id, now, source):
+def queue_request(target, task_id, now, source, room=None):
+    if room is not None and room not in tuple(f"b{i}" for i in range(1, 13)):
+        raise Problem(400, "invalid_room")
     if target not in BINS:
         raise Problem(404, "unknown_bin")
     previous = read(task_id, TASKS)
     if previous:
-        if previous["target"] != target:
+        if previous["target"] != target or previous.get("room") != room:
             raise Problem(409, "idempotency_key_reused")
         if previous.get("alias_to"):
             previous = read(previous["alias_to"], TASKS)
@@ -198,7 +201,9 @@ def queue_request(target, task_id, now, source):
     request = read(target, REQUESTS)
     if request and request["status"] in ("queued", "assigned"):
         task = read(request["task_id"], TASKS)
-        alias = (dict(task_id=task_id, target=target, alias_to=task["task_id"])
+        if room and task.get("room") != room:
+            raise Problem(409, "bin_already_scheduled")
+        alias = (dict(task_id=task_id, target=target, room=room, alias_to=task["task_id"])
                  if source == "manual" else None)
         if source == "manual" and request["status"] == "queued" and not request.get("manual"):
             request.update(manual=True, priority=max(request["priority"], MANUAL_PRIORITY),
@@ -212,10 +217,10 @@ def queue_request(target, task_id, now, source):
     if source == "auto" and request and request["status"] != "idle":
         return None
     request = {**(request or {}), "bin_id": target, "task_id": task_id, "status": "queued",
-               "source": source, "manual": source == "manual", "fill_level": bin_state["fill_level"],
+               "room": room, "source": source, "manual": source == "manual", "fill_level": bin_state["fill_level"],
                "priority": MANUAL_PRIORITY if source == "manual" else auto_priority(bin_state["fill_level"]),
                "created_at": iso(now), "updated_at": iso(now), "seen_below": False}
-    task = dict(task_id=task_id, target=target, status="queued", requires_dump=True,
+    task = dict(task_id=task_id, target=target, status="queued", room=room, requires_dump=True,
                 source=source, manual=source == "manual", created_at=iso(now), updated_at=iso(now))
     save(request, task)
     result = dispatch(now)
@@ -296,7 +301,17 @@ def ingest(event, now):
         task = read(event["task_id"], TASKS)
         if task:
             car = read(CAR)
-            if event["status"] == "docked":
+            if event["status"] == "unloading":
+                if (event.get("target") != task["target"] or event.get("location") != "out"
+                        or task.get("dump_state") != "completed" or task.get("unloading_at")):
+                    return
+                task.update(unloading_at=iso(at), unloading_location="out")
+                # IoT rules can deliver completed before the earlier unloading event.
+                if task["status"] == "completed" and at <= parse(task["updated_at"]):
+                    save(task)
+                elif task["status"] == "in_progress":
+                    progress(task, car, "unloading", at)
+            elif event["status"] == "docked":
                 docked(task, car, event, at)
             else:
                 progress(task, car, event["status"], at, event.get("reason"))
@@ -317,7 +332,7 @@ def ingest(event, now):
     elif key == CAR and topic == f"smartwaste/car/{CAR}/status":
         battery = event.get("battery_level")
         fields = dict(status=event["status"], location=event.get("location"),
-                      reported_task=event.get("task_id"),
+                      reported_task=event.get("task_id"), charging=event.get("charging") is True,
                       battery_level=None if battery is None else percent(battery))
     else:
         raise ValueError("unexpected device or topic")
@@ -331,6 +346,12 @@ def ingest(event, now):
         refresh_request(key, level, now)
     elif fields["status"] == "idle" and fields["reported_task"] is None:
         dispatch(now)
+    if key == CAR and event.get("viewer") == "home":
+        pending = [read(bin_id, REQUESTS) for bin_id in BINS]
+        waiting = sorted((r for r in pending if r and r["status"] == "queued"),
+                         key=lambda r: (-r["priority"], r["created_at"], r["bin_id"]))
+        publish(dict(command="schedule", timestamp=event["timestamp"],
+                     stops=[dict(target=r["bin_id"], room=r.get("room")) for r in waiting]))
 
 
 def publish(command, target=CAR):
@@ -450,12 +471,13 @@ def route(event, now):
         return 200, cancel_request(event["pathParameters"]["bin_id"], now)
     if key == "POST /collect":
         try:
-            target = json.loads(event.get("body") or "")["bin_id"]
+            body = json.loads(event.get("body") or "")
+            target = body["bin_id"]
         except (ValueError, TypeError, KeyError):
             raise Problem(400, "invalid_body") from None
         token = (event.get("headers") or {}).get("idempotency-key") or uuid.uuid4().hex
         task_id = hashlib.sha256(f"{claims['sub']}:{token}".encode()).hexdigest()
-        return retry(lambda: queue_request(target, task_id, now, "manual"))
+        return retry(lambda: queue_request(target, task_id, now, "manual", body.get("room")))
     raise Problem(404, "not_found")
 
 

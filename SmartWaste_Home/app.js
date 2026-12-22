@@ -1,14 +1,5 @@
 import { setup } from "./scene.js";
-import {
-  Robot,
-  points,
-  home,
-  bins,
-  outdoor,
-  find,
-  free,
-  dist,
-} from "./nav.mjs";
+import { Robot, home, outdoor, find } from "./nav.mjs";
 const $ = (id) => document.getElementById(id),
   all = (s) => [...document.querySelectorAll(s)];
 const icons = {
@@ -38,12 +29,6 @@ $("info").onclick = () => $("help").showModal();
 function text(id, s) {
   if ($(id).textContent !== s) $(id).textContent = s;
 }
-let flash = "",
-  until = 0;
-function notify(s, time = 2000) {
-  flash = s;
-  until = performance.now() + time;
-}
 let view;
 try {
   view = setup();
@@ -52,180 +37,11 @@ try {
   text("msg", "3D 啟動失敗，請開啟瀏覽器硬體加速並重新載入。");
   throw e;
 }
-let bot = new Robot(),
-  queue = [bins[2]],
-  stage = "idle",
-  paused = false,
-  gear = false,
-  picking = false,
-  tab = 0,
-  load = 0,
-  dwell = 0,
-  loc = home,
-  logs = [],
-  lastKey = "",
-  tick = performance.now(),
-  preview = null;
 const hosted = document.documentElement.hasAttribute("data-server");
-let live = hosted,
-  remote = null,
-  disconnected = false;
+$("openLive").hidden = hosted;
+let bot = new Robot(), stage = "idle", remote = null, disconnected = false;
+let lastKey = "";
 const name = (p) => (p.id === "out" ? p.name : p.f + 1 + "F · " + p.name);
-const busy = () => !["idle", "done", "stopped"].includes(stage);
-function log(s) {
-  logs.unshift(new Date().toTimeString().slice(0, 8) + "　" + s);
-  logs.length = Math.min(logs.length, 9);
-}
-function stops() {
-  let a = [...queue];
-  if (!live && $("auto").checked && a.length && a.at(-1).index != null)
-    a.push(outdoor);
-  return a;
-}
-function head() {
-  return busy() ? bot.goal : queue[0];
-}
-function depart(p, back = false) {
-  until = 0;
-  try {
-    bot.go(p, back);
-  } catch (e) {
-    notify(e.message);
-    return false;
-  }
-  stage = "drive";
-  paused = gear = picking = false;
-  view.auto();
-  log((back ? "倒車前往 " : "前往 ") + name(p));
-  return true;
-}
-function select(p) {
-  if (live || !p) return;
-  if (!free(p.f, p.x, p.z)) {
-    notify("請選擇走道或空地，避開牆壁與家具");
-    return;
-  }
-  if (busy() || gear || picking || stage === "stopped") {
-    if (depart(p, gear)) {
-      queue = $("auto").checked && p.index != null ? [outdoor] : [];
-    }
-  } else {
-    if (stage === "done") stage = "idle";
-    let i = queue.findIndex((a) => a.id === p.id);
-    if (i >= 0) queue.splice(i, 1);
-    else queue.push(p);
-  }
-}
-function reset() {
-  loc = find($("start").value);
-  bot = new Robot(loc);
-  stage = "idle";
-  paused = gear = picking = false;
-  load = 0;
-  logs = [];
-  queue = [];
-  tab = loc.f;
-  view.select(-1);
-  notify("已移至" + name(loc), 900);
-}
-$("start").innerHTML = points
-  .map((p) => '<option value="' + p.id + '">' + name(p) + "</option>")
-  .join("");
-$("start").onchange = reset;
-$("reset").onclick = reset;
-$("play").onclick = () => {
-  if (live) return;
-  if (busy()) {
-    paused = !paused;
-    log(paused ? "暫停行駛" : "繼續行駛");
-    view.auto();
-    return;
-  }
-  let list = stops();
-  if (!list.length) return;
-  if (depart(list[0], gear)) queue = list.slice(1);
-};
-$("auto").onchange = () => {
-  if (!busy() || bot.goal?.index == null) return;
-  if (!$("auto").checked && queue.at(-1)?.id === "out") queue.pop();
-  else if ($("auto").checked && queue.at(-1)?.id !== "out") queue.push(outdoor);
-};
-$("undo").onclick = () => {
-  if (!bot.undo()) {
-    notify("目前沒有同樓層的可倒退路段");
-    return;
-  }
-  queue = [];
-  stage = "drive";
-  paused = gear = picking = false;
-  view.auto();
-  log("沿原路後退");
-};
-$("reverse").onclick = () => {
-  gear = !gear;
-  if (gear) notify("請點選倒車目的地");
-};
-$("pick").onclick = () => {
-  picking = !picking;
-  if (picking) notify("點選地圖上的空地");
-};
-all("#tabs button").forEach(
-  (e, i) =>
-    (e.onclick = () => {
-      tab = i;
-      view.select(i === 3 ? 0 : i);
-    }),
-);
-all("[data-point]").forEach(
-  (e) => (e.onclick = () => select(find(e.dataset.point))),
-);
-let down = null;
-$("view").addEventListener(
-  "pointerdown",
-  (e) => (down = [e.clientX, e.clientY]),
-);
-$("view").addEventListener("pointerup", (e) => {
-  if (
-    live ||
-    !down ||
-    (!picking && !gear) ||
-    Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5
-  )
-    return;
-  let p = view.point(e);
-  if (p) select(p);
-  else notify("請先切回室內視角");
-});
-function step(dt) {
-  if (paused || !busy()) return;
-  if (stage === "drive") {
-    bot.step(dt);
-    if (bot.phase === "arrived") {
-      loc = bot.goal;
-      log("抵達 " + name(loc));
-      if (loc.id === "undo" || loc.id === "spot") {
-        stage = "stopped";
-        return;
-      }
-      stage = "service";
-      dwell = loc.id === "base" ? 0.4 : 1.75;
-    }
-  } else if (stage === "service" && (dwell -= dt) <= 0) {
-    if (loc.id === "out") {
-      load = 0;
-      log("戶外大桶卸貨完成");
-    }
-    if (loc.index != null) {
-      load++;
-      log(loc.name + " 倒桶完成");
-    }
-    if (queue.length) depart(queue.shift());
-    else {
-      stage = "done";
-      log("任務完成");
-    }
-  }
-}
 const statuses = {
   idle: "待命中",
   done: "任務完成",
@@ -233,7 +49,7 @@ const statuses = {
   wait: "等待倒桶",
   dumped: "倒桶完成",
   failed: "任務失敗",
-  unload: "戶外卸貨",
+  unload: "草坪垃圾桶卸貨",
   settle: "定位完成",
   move: "行駛中",
   turn: "轉向中",
@@ -242,104 +58,38 @@ const statuses = {
   arrived: "已抵達",
 };
 function update() {
-  let s = bot,
-    goal = head(),
-    current = s.p;
-  let label = paused
-    ? "已暫停"
-    : stage === "service"
-      ? loc.id === "out"
-        ? "戶外卸貨"
-        : "靠站中"
-      : statuses[stage] || statuses[s.phase] || "行駛中";
-  text("speed", (paused ? 0 : s.speed).toFixed(2));
-  text("distance", s.dist.toFixed(2));
+  const active = !["idle", "done", "failed"].includes(stage);
+  const goal = active ? bot.goal : null;
+  const path = goal ? [goal] : [];
+  if (["drive", "wait", "settle", "dumped"].includes(stage)) path.push(outdoor);
+  for (const room of remote?.pending || []) path.push(find(room), outdoor);
+  const load = ["back", "dumped", "unload"].includes(stage) ? 1 : 0;
+  const online = remote?.online && !disconnected;
+  const label = statuses[stage] || statuses[bot.phase] || "行駛中";
+  text("speed", (online ? bot.speed : 0).toFixed(2));
+  text("distance", bot.dist.toFixed(2));
   text("load", load + " 袋");
-  text("status", label);
-  const msg = disconnected
-    ? "模擬器連線中斷"
-    : performance.now() < until
-      ? flash
-      : s.phase === "lift"
-        ? "升降梯　" + (current.f + 1).toFixed(1) + " F"
-        : stage === "wait"
-          ? "已定位 · 等待實體垃圾桶回報"
-          : stage === "dumped"
-            ? "倒桶完成 · 準備送往戶外"
-            : stage === "failed"
-              ? "任務停止，請查看紀錄"
-              : stage === "service"
-                ? loc.id === "out"
-                  ? "正在卸貨至戶外大桶"
-                  : loc.name + " · 模擬倒桶中"
-                : stage === "done" && !queue.length
-                  ? "清運完成"
-                  : "";
+  text("battery", online ? "電量　" + remote.battery_level.toFixed(1) + "%" +
+    (remote.charging ? " · 充電中" : "") : "電量　—");
+  text("status", disconnected ? "資料中斷" : label);
+  const msg = disconnected ? "模擬器連線中斷" :
+    stage === "failed" ? "任務停止，請查看紀錄" :
+    stage === "wait" ? "已定位 · 等待實體垃圾桶回報" :
+    stage === "dumped" ? "倒桶完成 · 準備送往戶外" :
+    stage === "done" ? "清運完成" :
+    bot.phase === "lift" ? "升降梯　" + (bot.p.f + 1).toFixed(1) + " F" : "";
   $("msg").hidden = !msg;
   text("msg", msg);
-  let path = busy() ? [s.goal, ...queue].filter(Boolean) : stops();
-  view.render(s, goal?.id, path, picking, load);
-  const key = [
-    stage,
-    tab,
-    paused,
-    gear,
-    picking,
-    live,
-    remote?.online,
-    label,
-    goal?.id,
-    goal?.x,
-    goal?.z,
-    loc.id,
-    Math.round(current.f),
-    queue.map((p) => p.id),
-    $("auto").checked,
-    logs[0],
-    logs.length,
-  ].join("|");
+  view.render(bot, goal?.id, path, false, load);
+  const key = [stage, online, remote?.task, label, path.map(p=>p.id), remote?.log?.at(-1)].join("|");
   if (lastKey === key) return;
   lastKey = key;
-  $("local").hidden = $("actions").hidden = live;
-  $("liveDesc").hidden = !live;
-  all("[data-point]").forEach((e) => (e.disabled = live));
-  text(
-    "mode",
-    live ? (remote?.online ? "AWS IoT 已連線" : "MQTT 未連線") : "本機模擬",
-  );
-  $("mode").classList.toggle("warn", live && !remote?.online);
-  text(
-    "liveDesc",
-    remote?.task
-      ? remote.target + " · " + remote.task.slice(0, 14) + "…"
-      : "等待 App 派車",
-  );
-  text(
-    "location",
-    busy() && goal ? "目標　" + name(goal) : "目前位置　" + name(loc),
-  );
-  $("start").disabled = busy();
-  $("view").style.cursor = picking || gear ? "crosshair" : "grab";
-  $("reverse").classList.toggle("sel", gear);
-  $("pick").classList.toggle("sel", picking);
-  all("#tabs button").forEach((e, i) => e.classList.toggle("sel", i === tab));
-  $("targets").replaceChildren();
-  for (let p of tab === 3 ? [outdoor, home] : bins.filter((b) => b.f === tab)) {
-    let e = document.createElement("button");
-    e.dataset.target = p.id;
-    e.classList.toggle("sel", path.includes(p));
-    e.innerHTML =
-      "<b>" +
-      (p.index != null
-        ? String(p.index + 1).padStart(2, "0")
-        : p.id === "out"
-          ? "♻︎"
-          : "⌂") +
-      "</b>" +
-      p.name;
-    e.onclick = () => select(p);
-    $("targets").append(e);
-  }
+  text("mode", !hosted || remote?.live === false ? "地圖預覽" : online ? "AWS IoT 已連線" : "MQTT 未連線");
+  $("mode").classList.toggle("warn", hosted && !online);
+  text("liveDesc", remote?.task ? remote.target + " · " + remote.task.slice(0,14) + "…" :
+    online ? "等待 App 派車" : "請啟動 live.bat 並從 App 派車");
+  text("location", stage === "failed" ? "已停止" : goal ? "目標　" + name(goal) :
+    "目前位置　" + name(remote?.origin === "out" ? outdoor : home));
   $("queue").replaceChildren();
   path.forEach((p, i) => {
     let e = document.createElement("div");
@@ -352,49 +102,13 @@ function update() {
       "<small>" +
       (p.id === "out" ? "戶外" : p.f + 1 + "F") +
       "</small>";
-    if (!live && (!busy() || i)) {
-      let btn = document.createElement("button");
-      btn.textContent = "×";
-      btn.title = "移除此站";
-      btn.onclick = () => {
-        let idx = i - (busy() ? 1 : 0);
-        if (idx >= queue.length || (p.id === "out" && i === path.length - 1))
-          $("auto").checked = false;
-        queue.splice(idx, 1);
-      };
-      e.append(btn);
-    }
     $("queue").append(e);
   });
   text("count", path.length + " 站");
-  if (!path.length) text("queue", live ? "尚無待辦站點" : "請選擇目的地");
-  $("play").innerHTML =
-    icon(busy() && !paused ? "pause" : "play") +
-    (busy() ? (paused ? "繼續行駛" : "暫停行駛") : "開始清運");
-  $("play").disabled = !busy() && !path.length;
-  text(
-    "hints",
-    gear
-      ? "點選房間或地面，車尾會朝新目的地行駛。"
-      : picking
-        ? "在畫面上點選可通行的空地，車子將停在該處。"
-        : busy()
-          ? "點選其他房間即可從目前位置改道，取代後續站點。"
-          : "依序選取房間安排路線。行駛途中可改道或倒退。",
-  );
-  text(
-    "events",
-    logs.slice(0, 5).join("\n") || "地圖就緒 · 3 層樓，12 個室內桶",
-  );
+  if (!path.length) text("queue", "尚無待辦站點");
+  text("events", remote?.log?.slice(-5).reverse().join("\n") || "地圖就緒 · 3 層樓，12 個室內桶");
 }
-function loop(now) {
-  let dt = Math.min((now - tick) / 1000, 0.4) * Number($("rate").value);
-  tick = now;
-  if (!live)
-    while (dt > 0) {
-      step(Math.min(dt, 0.02));
-      dt -= 0.02;
-    }
+function loop() {
   update();
   requestAnimationFrame(loop);
 }
@@ -407,18 +121,11 @@ async function poll() {
       })
     ).json();
     disconnected = false;
-    live = data.live;
-    if (!live) return;
+    if (!data.live) { remote = data; return; }
     if (data.task && remote?.task !== data.task) view.auto();
     remote = data;
-    logs = [...data.log].reverse();
     stage = data.phase;
     bot = data.frame || new Robot(data.origin === "out" ? outdoor : home);
-    loc = stage === "done" || data.origin === "out" ? outdoor : home;
-    queue = ["drive", "wait", "settle", "dumped"].includes(stage)
-      ? [outdoor]
-      : [];
-    load = ["back", "dumped", "unload"].includes(stage) ? 1 : 0;
   } catch {
     disconnected = true;
   }

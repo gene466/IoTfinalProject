@@ -4,8 +4,11 @@ import os, unittest
 from unittest.mock import patch
 from datetime import timedelta
 from moto import mock_aws
-from validation import backend as b
-from validation.dump_cycle import DumpCycle
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from cloud import backend as b
+from trashcan.dump_cycle import DumpCycle
 from server import Vehicle, utc, STATUS, EVENT
 from server import trajectory
 
@@ -16,7 +19,7 @@ class Demo(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, AWS_DEFAULT_REGION="ap-southeast-2"))
         b.db.cache_clear()
         self.addCleanup(b.db.cache_clear)
-        for table, key in [(b.DEVICES, "device_id"), (b.TASKS, "task_id")]:
+        for table, key in [(b.DEVICES, "device_id"), (b.TASKS, "task_id"), (b.REQUESTS, "bin_id")]:
             b.db().create_table(
                 TableName=table,
                 BillingMode="PAY_PER_REQUEST",
@@ -24,7 +27,13 @@ class Demo(unittest.TestCase):
                 AttributeDefinitions=[dict(AttributeName=key, AttributeType="S")],
             )
         self.out = []
-        self.cloud = self.enterContext(patch.object(b, "publish"))
+        self.cloud = unittest.mock.Mock()
+        def publish(cmd, *args):
+            if cmd["command"] == "schedule":
+                self.car.receive(cmd, 0)
+            else:
+                self.cloud(cmd, *args)
+        self.enterContext(patch.object(b, "publish", publish))
 
         def send(topic, msg):
             self.out.append((topic, msg))
@@ -47,7 +56,7 @@ class Demo(unittest.TestCase):
 
     def dispatch(self, key):
         self.bin(key, fill_level=85)
-        code, task = b.collect(key, "task1", utc())
+        code, task = b.queue_request(key, "task1", utc(), "manual")
         self.assertEqual(code, 202)
         self.command = self.cloud.call_args.args[0]
         self.car.receive(self.command, 0)
@@ -80,7 +89,7 @@ class Demo(unittest.TestCase):
             key, task_id="task1", command_id=cmd["command_id"], dump_result="completed"
         )
         answer = self.cloud.call_args.args[0]
-        self.assertEqual(answer["command"], "depart")
+        self.assertEqual(answer["command"], "center")
         self.car.receive(dict(answer, task_id="other"), 15)
         self.car.receive(
             dict(answer, target="bin02" if key == "bin01" else "bin01"), 16
@@ -94,12 +103,23 @@ class Demo(unittest.TestCase):
         self.car.tick(51)
         self.assertEqual(self.car.phase, "unload")
         self.assertEqual(self.car.frames[-1]["goal"]["id"], "out")
+        task = b.read("task1", b.TASKS)
+        self.assertEqual(task["status"], "unloading")
+        self.assertEqual(task["unloading_location"], "out")
+        self.assertTrue(task["unloading_at"])
+        expected = 100 - self.car.state()["frame"]["dist"] * 0.4
+        self.assertAlmostEqual(self.car.battery, expected)
+        self.assertEqual(b.device("car01", utc())["battery_level"], b.percent(round(expected, 1)))
+        self.assertFalse(self.car.charging)
         self.car.tick(53)
         self.assertEqual(b.read("task1", b.TASKS)["status"], "completed")
         self.assertEqual(b.device("car01", utc())["status"], "idle")
+        self.assertTrue(b.device("car01", utc())["charging"])
+        self.car.tick(54)
+        self.assertAlmostEqual(self.car.battery, expected + 1)
         self.car.receive(self.command, 54)
         self.assertEqual(
-            self.events(), ["accepted", "in_progress", "docked", "completed"]
+            self.events(), ["accepted", "in_progress", "docked", "unloading", "completed"]
         )
 
     def test_left(self):
@@ -151,7 +171,35 @@ class Demo(unittest.TestCase):
     def test_next_collection(self):
         self.cycle("bin02", 12, 16)
         self.bin("bin01", fill_level=82)
-        b.collect("bin01", "task2", utc())
+        b.queue_request("bin01", "task2", utc(), "manual")
         self.car.receive(self.cloud.call_args.args[0], 55)
         self.assertEqual(self.car.frames[0]["p"]["x"], 2.4)
         self.assertEqual(self.car.frames[-1]["goal"]["id"], "b1")
+
+    def test_room_and_queue(self):
+        self.bin("bin01", fill_level=50)
+        self.bin("bin02", fill_level=60)
+        b.queue_request("bin01", "one", utc(), "manual", "b10")
+        cmd = self.cloud.call_args.args[0]
+        self.car.receive(dict(cmd, command="right"), 0)
+        self.assertFalse(self.events())
+        self.car.receive(cmd, 0)
+        self.assertEqual(self.car.frames[-1]["goal"]["id"], "b10")
+        b.queue_request("bin02", "two", utc(), "manual", "b6")
+        self.car.tick(1)
+        self.assertEqual(self.car.state()["pending"], ["b6"])
+        b.cancel_request("bin02", utc())
+        self.car.tick(9)
+        self.assertFalse(self.car.pending)
+
+    def test_charge_and_dispatch_threshold(self):
+        self.car.battery = 10
+        self.car.tick(7)
+        self.bin("bin01", fill_level=50)
+        b.queue_request("bin01", "low", utc(), "manual")
+        self.cloud.assert_not_called()
+        self.car.tick(14)
+        self.assertEqual(self.cloud.call_args.args[0]["task_id"], "low")
+        self.car.tick(120)
+        self.assertEqual(self.car.battery, 100)
+        self.assertFalse(self.car.charging)

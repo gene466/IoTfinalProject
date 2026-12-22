@@ -848,7 +848,7 @@ export function setup() {
   for (let k of [-1, 1])
     box(start, 0x46ddac, k * 0.372, 0.046, 0, 0.052, 0.014, 0.67);
   const tags = points.map((pt) => {
-    const tag = document.createElement("button");
+    const tag = document.createElement("div");
     tag.className = "tag";
     tag.dataset.point = pt.id;
     tag.innerHTML =
