@@ -104,13 +104,21 @@ class Demo(unittest.TestCase):
         self.assertEqual(self.car.phase, "unload")
         self.assertEqual(self.car.frames[-1]["goal"]["id"], "out")
         task = b.read("task1", b.TASKS)
-        self.assertEqual(task["status"], "unloading")
+        self.assertEqual(task["unload_state"], "pending")
         self.assertEqual(task["unloading_location"], "out")
         self.assertTrue(task["unloading_at"])
         expected = 100 - self.car.state()["frame"]["dist"] * 0.4
         self.assertAlmostEqual(self.car.battery, expected)
         self.assertEqual(b.device("car01", utc())["battery_level"], b.percent(round(expected, 1)))
         self.assertFalse(self.car.charging)
+        self.assertEqual(self.cloud.call_args.args[0]["command"], "unload")
+        self.car.tick(53)
+        self.car.receive(dict(command="unload_complete", task_id="wrong", target=key), 53)
+        self.assertEqual(self.car.phase, "unload")
+        b.ingest(dict(topic="smartwaste/car/car01/unload/status", device_id="car01-dumper",
+                      task_id="task1", command_id="task1", target=key, result="completed",
+                      timestamp=b.iso(utc())), utc())
+        self.car.receive(self.cloud.call_args.args[0], 53)
         self.car.tick(53)
         self.assertEqual(b.read("task1", b.TASKS)["status"], "completed")
         self.assertEqual(b.device("car01", utc())["status"], "idle")
@@ -119,7 +127,7 @@ class Demo(unittest.TestCase):
         self.assertAlmostEqual(self.car.battery, expected + 1)
         self.car.receive(self.command, 54)
         self.assertEqual(
-            self.events(), ["accepted", "in_progress", "docked", "unloading", "completed"]
+            self.events(), ["accepted", "in_progress", "docked", "center_arrived"]
         )
 
     def test_left(self):
@@ -203,3 +211,14 @@ class Demo(unittest.TestCase):
         self.car.tick(120)
         self.assertEqual(self.car.battery, 100)
         self.assertFalse(self.car.charging)
+
+    def test_unload_failure_or_missing_result_stops_vehicle(self):
+        for op in ("unload_failed", "unload"):
+            with self.subTest(op=op):
+                self.car.task, self.car.target = "one", "bin01"
+                self.car.move("unload", 0)
+                self.car.receive(dict(command=op, task_id="one", target="bin01"), 1)
+                self.car.tick(46)
+                self.car.receive(dict(command="unload_complete", task_id="one", target="bin01"), 47)
+                self.assertEqual(self.car.phase, "failed")
+                self.assertFalse(self.car.charging)

@@ -150,6 +150,15 @@ class Vehicle:
                 self.record("↓ abort · 倒桶失敗")
                 self.move("failed", now)
 
+        elif (tid, binid) == (self.task, self.target) and self.phase == "unload":
+            if op == "unload_complete":
+                self.record("↓ unload_complete · 草坪卸貨完成")
+                self.origin = "out"
+                self.move("done", now)
+            elif op == "unload_failed":
+                self.record("↓ unload_failed · " + str(msg.get("reason", "卸貨失敗")))
+                self.move("failed", now)
+
     def fail(self, reason, now):
         self.move("failed", now)
         self.record(reason)
@@ -192,12 +201,12 @@ class Vehicle:
             self.advance(dt)
             if self.index == len(self.frames) - 1:
                 self.move("unload", now)
-                self.event("unloading", location="out")
+                self.event("center_arrived", location="out")
                 self.record("草坪大垃圾桶卸貨")
-        elif self.phase == "unload" and dt >= 1.6:
-            self.event("completed")
-            self.origin = "out"
-            self.move("done", now)
+        elif self.phase == "unload" and dt >= 45:
+            # Cloud owns the 30 s hardware deadline. Never infer success locally.
+            self.record("未收到卸貨結果，請檢查雲端任務")
+            self.move("failed", now)
         if now - self.last_beat >= 7:
             idle = self.phase in ("idle", "done")
             self.publish(

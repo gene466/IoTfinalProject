@@ -109,3 +109,37 @@ cloud 核對目前任務與目標桶後，下達 `{"command":"empty","task_id":"
 完整流程：桶達 95% 或使用者呼叫 `POST /collect` → cloud 建立／更新 `queued` task → 車空閒時取最高優先級並送 `left/right` → 車回報 `accepted`、`in_progress` → 車在指定桶對接後於 `smartwaste/tasks/events` 送 `docked`（相同 `task_id`、`target`）→ cloud 對該桶送 `empty` → 桶在 status topic 回報 `dump_result=completed` → cloud 記 `dump_state=completed` 並送 `center` → 車抵達集中地並完成卸載後才送 `completed` → task `status=completed` → 車送新 `idle` 心跳後取下一筆。桶倒桶失敗或逾時仍送既有 `abort` 並標記 task `failed`；失敗需求不自動重派，使用者可重新請求。車端接入前可用 `cloud/simulate_car.py` 的 `idle`、`arrive`、`completed` 事件測試。
 
 `GET /requests` 可查待辦表狀態；`DELETE /requests/{bin_id}` 只接受 `queued`，會把任務標為 `cancelled`。已指派／出發的任務不能透過此 API 取消，也沒有新增取消或回程命令。取消後即使讀值維持 95% 以上也不會立刻重建；先讀到低於 95%，之後再次達 95% 才算新一波。已完成任務同樣依新一波高讀值建立需求，不再使用 80% 門檻。手動 `POST /collect` 可隨時建立新需求。CloudFormation 範本由 `python cloud/build.py` 產生；三個 inline Lambda 的 Python 來源以標準函式庫 zlib/base85 壓縮，原始碼仍是 `cloud/backend.py`。
+
+## 模擬到站與實體垃圾車倒垃圾（2026-12-22，新版待部署）
+
+垃圾車後輪驅動故障，循跡與前輪轉向可獨立短暫展示；實際前往桶邊與集中地由 `SmartWaste_Home/` 網頁模擬及人工搬運。**本輪沒有改 `SmartWaste_Home/` 或 `car/`**。`SmartWaste_Home/server.py` 目前仍使用舊 `collect/depart/completed`，模擬方須依下列介面更新，否則不能跑新版實體倒垃圾流程。使用者的收運請求仍走既有 cloud `POST /collect` 或桶的 95% 自動待辦；網頁不能直接叫桶或車的 servo 開啟。
+
+模擬方使用現有 `car01` 憑證及 MQTT client ID `car01`，訂閱 `smartwaste/car/car01/command`。它負責週期回報 `smartwaste/car/car01/status` 的 `{"device_id":"car01","status":"idle","task_id":null,"timestamp":"<UTC>"}`，以便 cloud 派下一筆任務。收到 `left/right` 後可在網頁演出行程；只有**確實對接到指定桶**，才向 `smartwaste/tasks/events` 發：
+
+```json
+{"device_id":"car01","task_id":"<task_id>","target":"bin01","status":"docked","timestamp":"<UTC>"}
+```
+
+此事件是「車已到桶、可以開桶」的通知，不是開桶命令。cloud 核對目前 task 與 target，才對 `smartwaste/bins/{bin_id}/command` 發 `empty`；桶端 bridge 控制 Arduino 底板、由超聲波判斷並回報 `dump_result`。模擬方收到 `center` 後演出前往集中地。只有**已抵達集中地**，才向同一事件 topic 發：
+
+```json
+{"device_id":"car01","task_id":"<task_id>","target":"bin01","status":"center_arrived","timestamp":"<UTC>"}
+```
+
+cloud 只有在該 task 的 `dump_state=completed`、目前車與 task 相符時才允許倒垃圾；接著對 `smartwaste/car/car01/command` 發：
+
+```json
+{"command":"unload","task_id":"<task_id>","command_id":"<task_id>","target":"bin01","expires_at":"<UTC + 30 秒>"}
+```
+
+**網頁與實體垃圾車 RPi 都訂閱此 command topic**，因此網頁能顯示「雲端已允許倒垃圾」，而 RPi 的獨立 [car_dumper/bridge.py](car_dumper/bridge.py) 才操作收集裝置。RPi 必須使用獨立的 IoT Thing／憑證／MQTT client ID `car01-dumper`，不能與網頁共用 `car01` client ID 或私鑰。實體 Servo 4 的 90° 是開、0° 是關；RPi 收到有效 `unload` 後固定開啟 3 秒（可調），關閉後在 `smartwaste/car/car01/unload/status` 發：
+
+```json
+{"device_id":"car01-dumper","task_id":"<task_id>","command_id":"<task_id>","target":"bin01","result":"completed","timestamp":"<UTC>"}
+```
+
+硬體命令失敗時 `result` 改為 `failed` 並附 `reason`。cloud 收到相符結果才將 task 設為 `completed`，再在車端 command topic 發 `{"command":"unload_complete","task_id":"<task_id>","target":"bin01"}`；失敗或逾時 30 秒發 `unload_failed` 與原因，task 設為 `failed`。模擬方只負責顯示結果，**不再自行發 `completed`**；任務結束後送新的 `idle` 心跳以領取下一筆。這一輪沒有替已出發任務新增取消或回程指令。其他現有 `abort` 只用於桶倒垃圾失敗。
+
+與先前版本相比，`docked` 可直接接在 `requested` 後，不必另外發 `accepted/in_progress`；新任務的 requested 等待到站時間改為 10 分鐘，出發命令本身仍須在 30 秒內接收。模擬方須拒絕過期命令，以 `(task_id, command)` 去重；重複送同一筆 `center_arrived` 時 cloud 只重送原 `unload`，實體 RPi 不得重複開 Servo 4。實體端沒有超聲波或關閉感測器，`completed` 僅代表程式已下達關閉命令。實體設定與憑證步驟見 [car_dumper/README.md](car_dumper/README.md)。
+
+**Demo 順序**：重新部署本輪 `cloud/stack.json` → 在垃圾車 RPi 依 `car_dumper/README.md` 建立獨立憑證、先本機測 Servo 4 再啟動 dumper bridge → 啟動 bin01/bin02 原本的 bridge → 啟動更新後的 `SmartWaste_Home` live 模式（或暫用 CloudShell 的 `cloud/simulate_car.py --event idle/docked/center-arrived`）→ 由 `POST /collect` 或桶 95% 建立待辦 → 看 `left/right` → 人工搬到目標桶並送 `docked` → 看桶開關與 `dump_state=completed`、收到 `center` → 人工搬到集中地並送 `center_arrived` → 看網頁收到 `unload`、實體 Servo 4 開 3 秒再關 → 看 `unload_complete` 及 task `status=completed` → 網頁送新 `idle`。循跡短展示可在這段流程前以現有 `car/main.py follow-line` 做，無需讓它承擔雲端訊號。

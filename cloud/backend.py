@@ -155,7 +155,8 @@ def dispatch(now):
             task = read(request["task_id"], TASKS)
             if not task or task["status"] != "queued":
                 continue
-            expires = iso(now + timedelta(seconds=30))
+            command_expires = iso(now + timedelta(seconds=30))
+            expires = iso(now + timedelta(minutes=10))
             request.update(status="assigned", updated_at=iso(now))
             task.update(status="requested", updated_at=iso(now), expires_at=expires,
                         car_id=CAR)
@@ -170,7 +171,7 @@ def dispatch(now):
                 break
             try:
                 publish(dict(command=DIRECTIONS[request["bin_id"]], task_id=task["task_id"],
-                             target=request["bin_id"], expires_at=expires,
+                             target=request["bin_id"], expires_at=command_expires,
                              **({"room": task["room"]} if task.get("room") else {})))
             except Exception:
                 # Delivery may have succeeded before the timeout. Keep the reservation.
@@ -269,6 +270,8 @@ def progress(task, car, status, at, reason=None):
         return
     if status == "completed" and task.get("requires_dump") and task.get("dump_state") != "completed":
         return
+    if status == "completed" and task.get("car_id") and task.get("unload_state") != "completed":
+        return
     if at < parse(task["updated_at"]):
         return
     if status != "failed" and STEPS.index(status) <= STEPS.index(task["status"]):
@@ -301,20 +304,15 @@ def ingest(event, now):
         task = read(event["task_id"], TASKS)
         if task:
             car = read(CAR)
-            if event["status"] == "unloading":
-                if (event.get("target") != task["target"] or event.get("location") != "out"
-                        or task.get("dump_state") != "completed" or task.get("unloading_at")):
-                    return
-                task.update(unloading_at=iso(at), unloading_location="out")
-                # IoT rules can deliver completed before the earlier unloading event.
-                if task["status"] == "completed" and at <= parse(task["updated_at"]):
-                    save(task)
-                elif task["status"] == "in_progress":
-                    progress(task, car, "unloading", at)
-            elif event["status"] == "docked":
+            if event["status"] == "docked":
                 docked(task, car, event, at)
-            else:
+            elif event["status"] == "center_arrived":
+                center_arrived(task, car, event, at)
+            elif event["status"] in ("accepted", "in_progress", "completed", "failed"):
                 progress(task, car, event["status"], at, event.get("reason"))
+        return
+    if topic == "smartwaste/car/car01/unload/status" and key == "car01-dumper":
+        unload_result(event, at)
         return
     bin_telemetry = key in BINS and topic == f"smartwaste/bins/{key}/status"
     if bin_telemetry:
@@ -371,7 +369,7 @@ def return_command(task):
 
 
 def docked(task, car, event, at):
-    if (car.get("task_id") != task["task_id"] or task["status"] not in ("accepted", "in_progress")
+    if (car.get("task_id") != task["task_id"] or task["status"] not in ("requested", "accepted", "in_progress")
             or event.get("target") != task["target"] or not task.get("requires_dump")):
         return
     if task.get("dump_state") == "completed":
@@ -415,20 +413,77 @@ def dump_result(event, at):
         raise ValueError("invalid dump result")
 
 
+def unload_command(task):
+    return dict(command="unload", task_id=task["task_id"], command_id=task["task_id"],
+                target=task["target"], expires_at=task["unload_expires_at"])
+
+
+def center_arrived(task, car, event, at):
+    last_update = parse(task["updated_at"])
+    if (car.get("task_id") != task["task_id"] or event.get("target") != task["target"]
+            or task["status"] != "in_progress" or task.get("dump_state") != "completed"
+            or at + timedelta(seconds=5) < last_update):
+        return
+    if task.get("unload_state") == "pending":
+        publish(unload_command(task))
+        return
+    if task.get("unload_state"):
+        return
+    task.update(unload_state="pending", unloading_at=iso(at), unloading_location="out",
+                unload_expires_at=iso(max(at, last_update) + timedelta(seconds=30)),
+                updated_at=iso(max(at, last_update)))
+    save(task)
+    publish(unload_command(task))
+
+
+def unload_result(event, at):
+    task = read(event["task_id"], TASKS)
+    if (not task or event.get("command_id") != task["task_id"]
+            or event.get("target") != task["target"]):
+        return
+    if task.get("unload_state") == "completed" and event.get("result") == "completed":
+        publish(dict(command="unload_complete", task_id=task["task_id"], target=task["target"]))
+        return
+    car = read(CAR)
+    last_update = parse(task["updated_at"])
+    if (car.get("task_id") != task["task_id"] or task.get("unload_state") != "pending"
+            or at + timedelta(seconds=5) < last_update):
+        return
+    if event.get("result") == "completed":
+        task["unload_state"] = "completed"
+        progress(task, car, "completed", max(at, last_update))
+        publish(dict(command="unload_complete", task_id=task["task_id"], target=task["target"]))
+    elif event.get("result") == "failed":
+        task["unload_state"] = "failed"
+        progress(task, car, "failed", max(at, last_update),
+                 event.get("reason", "unload_failed"))
+        publish(dict(command="unload_failed", task_id=task["task_id"], target=task["target"],
+                     reason=event.get("reason", "unload_failed")))
+    else:
+        raise ValueError("invalid unload result")
+
+
 def expire(now):
     car = read(CAR)
     if not car.get("task_id"):
         return
     task = read(car["task_id"], TASKS)
-    deadline = (parse(task["expires_at"]) if task["status"] == "requested"
+    deadline = (parse(task["unload_expires_at"]) if task.get("unload_state") == "pending"
+                else parse(task["expires_at"]) if task["status"] == "requested"
                 else parse(task["dump_expires_at"]) if task.get("dump_state") == "pending"
                 else parse(task["updated_at"]) + timedelta(minutes=10))
     if now > deadline:
         dumping = task.get("dump_state") == "pending"
+        unloading = task.get("unload_state") == "pending"
+        if unloading:
+            task["unload_state"] = "failed"
         progress(task, car, "failed", now,
-                 "dump_timeout" if dumping else "timeout")
+                 "unload_timeout" if unloading else "dump_timeout" if dumping else "timeout")
         if dumping:
             publish(dict(command="abort", task_id=task["task_id"], target=task["target"]))
+        elif unloading:
+            publish(dict(command="unload_failed", task_id=task["task_id"],
+                         target=task["target"], reason="unload_timeout"))
 
 
 def retry(action):

@@ -104,7 +104,8 @@ permission("ApiInvoke", "Rest", "apigateway",
            sub("arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/*"))
 
 for name, topic in [("BinRule", "bins/+/status"), ("CarRule", "car/car01/status"),
-                    ("TaskRule", "tasks/events")]:
+                    ("TaskRule", "tasks/events"),
+                    ("UnloadRule", "car/car01/unload/status")]:
     add(name, "IoT::TopicRule", TopicRulePayload=dict(
         Sql=f"SELECT *, topic() AS topic FROM 'smartwaste/{topic}'",
         AwsIotSqlVersion="2016-03-23", RuleDisabled=False,
@@ -129,6 +130,13 @@ for device in ("bin01", "bin02", "car01"):
                            allow("iot:Receive", sub(ARN + "topic/" + command))])
     outputs[device + "Policy"] = add(device + "Policy", "IoT::Policy",
                                     PolicyDocument=document(*statements))
+
+outputs["car01DumperPolicy"] = add("car01DumperPolicy", "IoT::Policy",
+    PolicyDocument=document(
+        allow("iot:Connect", sub(ARN + "client/car01-dumper")),
+        allow("iot:Subscribe", sub(ARN + "topicfilter/" + COMMAND)),
+        allow("iot:Receive", sub(ARN + "topic/" + COMMAND)),
+        allow("iot:Publish", sub(ARN + "topic/smartwaste/car/car01/unload/status"))))
 
 template = dict(AWSTemplateFormatVersion="2010-09-09", Description="Smart waste collection dispatch",
                 Parameters=dict(IotHost=dict(Type="String", Description="IoT Data-ATS hostname only",

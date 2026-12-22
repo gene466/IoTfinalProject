@@ -18,7 +18,7 @@ flutter run -d chrome --web-port=5050 --dart-define=API_URL=https://你的ApiUrl
 nav.mjs 同時定義障礙物與場景尺寸。每層 12 × 9.2 公尺，樓高 3.15 公尺。室內區域有 12 個靠站點，另外有玄關及戶外，共 14 個。樓層、家具和車身比例為展示假設。
 
 - 已知靜態地圖。以 20 cm 網格執行八方向 A*，代價為路徑距離，啟發式為到終點的直線距離。障礙物外擴 38 cm，檢查移動線段，再以視線可達性簡化折線。跨層必經升降梯。室外限定走步道。
-- server.py 用 Node.js 執行 segment.mjs，每 50 ms 一幀。升降梯、車輛運動及戶外卸貨為模擬，室內倒桶由實體裝置回報。
+- server.py 用 Node.js 執行 segment.mjs，每 50 ms 一幀。升降梯與車輛運動為模擬。室內倒桶與戶外卸貨由實體裝置回報，啟動前請先依 [卸貨裝置說明](../car_dumper/README.md) 設定 car01-dumper。
 
 ## 3. 連線模式
 
@@ -72,16 +72,16 @@ python3 setup_car.py
 ~~~
 
 3. 確認打開的是 http://127.0.0.1:8765/ ，右上顯示「AWS IoT 已連線」，側欄顯示「等待 App 派車」。這代表 MQTT 訂閱已成功。等待 App 刷新 car01 的 idle 心跳後，從 App 選一個桶派車。畫面沒有派車按鈕。**只要 live 程式仍在執行，即使關閉頁籤也會處理派車**。停止接單請在任務結束後用 Ctrl+C。
-4. 出發時會收到 left 或 right，送 accepted 和 in_progress。畫面停在目標並穩定 0.8 秒後，車端送 docked。Cloud 下達 empty，實體桶完成後回報 dump_result。Cloud 核對後送 center。車端只接收符合 task_id 及 target 的 center 才顯示倒桶完成並前往戶外。抵達草坪大桶開始卸貨時送 unloading，附 location=out。雲端 Tasks 保存 unloading_at、unloading_location，GET /tasks/{task_id} 可查。模擬卸貨 1.6 秒後送 completed 和新 idle 心跳。下一筆派車要等 App 更新，車子會從戶外出發。
+4. 出發時會收到 left 或 right，送 accepted 和 in_progress。畫面停在目標並穩定 0.8 秒後，車端送 docked。Cloud 下達 empty，實體桶完成後回報 dump_result。Cloud 核對後送 center。車端只接收符合 task_id 及 target 的 center 才顯示倒桶完成並前往戶外。抵達草坪時送 center_arrived，雲端記錄 unloading_at 和 unloading_location，再發 unload 給實體卸貨裝置。收到同任務的 unload_complete 才回報 idle。收到 unload_failed 或等待 45 秒未收到結果會停車，請核對設備與雲端任務。
 5. 未收到 center 時不會自動成功。等候 45 秒、收到 abort、定位失敗或行駛中斷線，車會停住。檢查下方訊號紀錄、終端和 App 的任務狀態。確認底板安全關閉、Cloud 任務已結束，再重新啟動模擬器。連線中斷時 Cloud 可能需要等待既有超時機制清除任務。不要重送 empty 或用舊測試腳本強行完成。
 
 ### MQTT 對照
 
 |方向|Topic|內容|
 |---|---|---|
-|訂閱|smartwaste/car/car01/command|left、right、center、abort、schedule（相容舊 collect、depart）|
+|訂閱|smartwaste/car/car01/command|left、right、center、abort、unload、unload_complete、unload_failed、schedule（相容舊 collect、depart）|
 |發佈|smartwaste/car/car01/status|每 7 秒及狀態轉換時回報 battery_level 和 charging|
-|發佈|smartwaste/tasks/events|accepted、in_progress、docked、unloading、completed、failed|
+|發佈|smartwaste/tasks/events|accepted、in_progress、docked、center_arrived、failed|
 
 TLS 雙向憑證，client ID car01，QoS 1，retain 關閉。只接受未過期的派車指令，執行期間依 task_id 去重。車端不直接控制伺服馬達，也沒有訂閱桶端遙測的權限。等待倒桶代表已發出 docked，無法藉此得知底板的即時角度。MQTT PUBACK 代表 broker 接收，最後任務狀態請以 Cloud 為準。
 
