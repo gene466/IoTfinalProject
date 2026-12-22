@@ -160,6 +160,7 @@ class LineDetectorTests(unittest.TestCase):
         cv2.line(image, (145, 239), (145, 0), (45, 45, 45), 35)
         result = self.detector.detect(image, branch="right")
         self.assertTrue(result.found)
+        self.assertTrue(result.single_track)
         self.assertAlmostEqual(result.branch_heading_offset, 0, delta=0.05)
 
     def test_selected_branch_remains_followable_after_stem_leaves_view(self) -> None:
@@ -169,13 +170,15 @@ class LineDetectorTests(unittest.TestCase):
         result = self.detector.detect(image, branch="right")
         self.assertEqual(result.reason, "selected_branch")
         self.assertTrue(result.near_visible)
+        self.assertFalse(result.single_track)
         self.assertGreater(result.branch_heading_offset, 0.5)
 
     def test_left_branch_at_image_edge_keeps_left_turn_heading(self) -> None:
         image = np.full((240, 320, 3), 210, dtype=np.uint8)
         cv2.line(image, (0, 130), (140, 239), (45, 45, 45), 40)
         result = self.detector.detect(image, branch="left")
-        self.assertEqual(result.reason, "selected_branch")
+        self.assertEqual(result.reason, "line")
+        self.assertTrue(result.single_track)
         self.assertLess(result.branch_heading_offset, -0.35)
 
 

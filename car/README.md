@@ -4,9 +4,13 @@
 
 目前實車接線、已確認的通道，以及未來新增線路的紀錄方式，請見 [硬體與接線維護](docs/car_hardware.md)。
 
+## 倒車回 Y 字路口
+
+在循線指令加入 `--return-to-y` 可於去程停止後倒車，前鏡頭看到三叉戟或 Y 字路口就停車。也可用 `reverse-to-y` 讀取之前的面板紀錄。兩種指令加上 `--after-y` 後都會先進入中間支線。`center` 直接沿中線前進，`left`、`right` 和 `home` 則在中線對正後倒車，重新看見三叉戟才進入指定支線或沿主幹倒回估計起點。請先閱讀 [倒車操作、後續動作與限制](docs/reverse_to_y.md)。
+
 ## 即時監看與錄影
 
-在 Raspberry Pi 的 `car/` 資料夾執行。先讓鏡頭對準黑線，試看時不加 `--drive`，失線仍會結束這次測試。
+在 Raspberry Pi 的 `car/` 資料夾執行。先讓鏡頭對準黑線，試看時不加 `--drive`，失線仍會結束這次測試。省略 `--duration` 時不設單段時間上限。
 
 ```bash
 python main.py follow-line --panel --duration 7 --branch left
@@ -31,13 +35,15 @@ car/
 │   │   └── tools/              取像檢查、資料集採集與離線檢查
 │   ├── controller.py           黑線偏移量轉成舵機角度
 │   ├── navigator.py            即時取像與短時間跟線流程
+│   ├── reverse.py              去程紀錄與倒車回 Y
+│   ├── after_y.py              從 Y 進入左右支線或倒回起點
 │   ├── safety.py               控制迴圈停頓時停止馬達
 │   └── actuators/               已實作的馬達與轉向舵機控制
 │       └── drive.py
 └── data/raw_images/             採集的影像資料，預設不納入版本控制
 ```
 
-`navigation` 接收 `camera` 偵測到的膠帶位置，經控制器呼叫 `actuators.DriveController`。`main.py follow-line` 預設只顯示相機判斷；加上 `--drive` 才啟動馬達。Y 字賽道可用 `--branch left` 或 `--branch right` 指定支線，命令與實車結果見 [Y 字分岔循跡](docs/y_branching.md)。尖銳 90° U 彎的舊測試紀錄見 [循跡操作](docs/line_following.md)；MQTT／垃圾收集流程仍待實作。
+`navigation` 接收 `camera` 偵測到的膠帶位置，經控制器呼叫 `actuators.DriveController`。`main.py follow-line` 預設只顯示相機判斷；加上 `--drive` 才啟動馬達。三叉戟賽道可用 `--branch left`、`--branch center` 或 `--branch right` 指定支線。原 Y 字實車結果見 [Y 字分岔循跡](docs/y_branching.md)。尖銳 90° U 彎的舊測試紀錄見 [循跡操作](docs/line_following.md)；MQTT／垃圾收集流程仍待實作。
 
 Phase 1 連續取像使用 Raspberry Pi OS 的 `python3-picamera2` 和 `python3-numpy` APT 套件，並透過下方的 `--system-site-packages` 虛擬環境匯入；目前不需在 `requirement.txt` 加入另一份相機套件。若是全新 RPi 且缺少這些套件，可先執行 `sudo apt install python3-picamera2 python3-numpy`。取像與採集指令見 [黑線循跡 Phase 1 文件](docs/line_following.md)。
 

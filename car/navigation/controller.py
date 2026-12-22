@@ -5,6 +5,11 @@ from math import isfinite
 from navigation.actuators.drive import STEERING_LIMIT_DEGREES
 
 
+# Limit both P and D together, preserving the chosen derivative time.
+EXIT_KP_LIMIT = 14.0
+EDGE_KP_LIMIT = 18.0
+
+
 class SteeringController:
     """Bounded PID steering controller with a deadband and output smoothing."""
 
@@ -33,7 +38,8 @@ class SteeringController:
         self._integral = 0.0
         self._previous_error = None
 
-    def update(self, line_offset: float, dt: float = 1 / 15) -> float:
+    def update(self, line_offset: float, dt: float = 1 / 15, *,
+               unwind: bool = False, tracking: bool = False, edge: float = 0.0) -> float:
         """Positive image offset steers right; negative steers left."""
         if not isfinite(line_offset) or not -1 <= line_offset <= 1:
             raise ValueError("line_offset must be finite and between -1 and 1")
@@ -43,13 +49,23 @@ class SteeringController:
         derivative = (0.0 if self._previous_error is None
                       else (error - self._previous_error) / dt)
         proposed_integral = self._integral + error * dt
-        target = (self.kp * error + self.ki * proposed_integral
-                  + self.kd * derivative)
+        limit = EXIT_KP_LIMIT + (EDGE_KP_LIMIT - EXIT_KP_LIMIT) * edge
+        scale = min(1.0, limit / self.kp) if tracking else 1.0
+        target = (scale * (self.kp * error + self.kd * derivative)
+                  + self.ki * proposed_integral)
         if abs(target) <= STEERING_LIMIT_DEGREES or target * error < 0:
             self._integral = proposed_integral
         else:
             target -= self.ki * error * dt
         self._previous_error = error
         target = max(-STEERING_LIMIT_DEGREES, min(STEERING_LIMIT_DEGREES, target))
-        self._steering += self.smoothing * (target - self._steering)
+        # Release the old turn quickly, but smooth new steering as usual.
+        gain = self.smoothing
+        if unwind and self._steering * (target - self._steering) < 0:
+            gain = max(gain, 0.9)
+            if target * self._steering < 0:
+                self._steering *= 1 - gain
+                self._steering += self.smoothing * target
+                return self._steering
+        self._steering += gain * (target - self._steering)
         return self._steering
