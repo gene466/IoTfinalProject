@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+node_modules/
+*.key
+*.crt
+*.csr
+*.pem
+.env

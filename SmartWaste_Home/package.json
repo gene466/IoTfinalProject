@@ -1,0 +1,1 @@
+{"name":"smartwaste-3d","private":true,"scripts":{"build":"node build.cjs"},"devDependencies":{"three":"0.180.0","esbuild":"0.28.2"}}
