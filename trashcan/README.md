@@ -1,4 +1,30 @@
-# bin01 實測指南
+# 垃圾桶 RPi 啟動與實測指南
+
+## 每次啟動兩台垃圾桶
+
+兩台都已燒錄 Arduino 程式、建立 Python 虛擬環境並安裝各自的 AWS IoT 憑證；現有雪梨 `smartwaste` cloud 堆疊不需重新部署。**各在一個 SSH 終端執行下列 bridge，並保持終端開啟。**同一台 RPi 不要同時啟動兩個 bridge，因為它們會爭用 `/dev/ttyACM0`。IP 可能隨網路改變。
+
+第一台 **bin01**（`eason@192.168.50.171`，repo 在 `Desktop`）：
+
+```bash
+ssh eason@192.168.50.171
+cd ~/Desktop/IoTfinalProject
+trashcan/.venv/bin/python trashcan/bridge.py \
+  --port /dev/ttyACM0 --device bin01 --empty 13 --floor 14.9 \
+  --endpoint a1rn8zirl6fhth-ats.iot.ap-southeast-2.amazonaws.com
+```
+
+第二台 **bin02**（`b12901058@192.168.50.123`，repo 在 `Downloads`）：
+
+```bash
+ssh b12901058@192.168.50.123
+cd ~/Downloads/IoTfinalProject
+trashcan/.venv/bin/python trashcan/bridge.py \
+  --port /dev/ttyACM0 --device bin02 --empty 12 --floor 16 \
+  --endpoint a1rn8zirl6fhth-ats.iot.ap-southeast-2.amazonaws.com
+```
+
+若已經 SSH 登入對應 RPi，從 `cd` 那行開始即可。啟動後應看到 `MQTT connection: Success`、每秒左右的距離 JSON，以及每約 5 秒一次的 `MQTT queued: smartwaste/bins/bin01/status` 或 `bin02/status`。AWS IoT MQTT test client 可訂閱 `smartwaste/bins/+/status` 同時看兩台。按 `Ctrl+C` 停止 bridge；關閉 SSH 終端也會結束前景執行的 bridge。兩台的 `--empty`、`--floor` 是各自測試成功的參數，不能省略，否則會退回程式的 13/26 cm 預設值。
 
 ## 第二台垃圾桶 bin02（2026-12-20）
 
@@ -12,7 +38,7 @@ Arduino 超聲波接 D7、底板 servo 訊號接 D9，servo 供電與 Arduino �
 
 RPi 執行 `python bridge.py --port /dev/ttyACM0 --endpoint HOST`。`--empty` 預設 13 cm（底板關、空桶）；`--floor` 預設 26 cm（底板開、看到地面）；`--full` 預設 5 cm。收到 cloud 的 MQTT `empty` 指令才開底板；距離連續兩筆達兩者中點 19.5 cm 後關底板。關閉後連續兩筆低於中點回報完成。若 20 秒內未達倒空距離，或關閉後 6 秒仍維持遠距離／無有效讀值，向 cloud 回報錯誤。這些距離是暫定值，請先實測。沒有 `--endpoint` 時只送桶狀態，不會收到倒桶指令。
 
-下方舊範例的 `--empty 35` 是先前測試值；倒桶測試請使用 13/26 cm 設定。
+下方舊範例的 `--empty 35` 是先前的量測示範。日常啟動請使用本頁最上方的 bin01、bin02 指令；13/26 cm 也是程式初始預設，不是兩台實機共用的校準值。
 
 UNO R3 → USB → Raspberry Pi OS → MQTT → AWS → Flutter。以下示範 Windows 電腦與已連網的 RPi，使用已存在的雪梨 smartwaste 堆疊。所有 RPi 指令以同一個普通使用者執行。範例中的 PI_USER、PI_IP 替換成實際值。RPi 上執行 whoami 和 hostname -I 可以確認。使用 scp 前請先在 RPi 啟用 SSH。
 
