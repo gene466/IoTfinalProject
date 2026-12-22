@@ -3,10 +3,10 @@
 ## 1. Demo 操作
 
 - 先依 [Cloud 部署說明](../cloud/README.md) 在雪梨區更新現有 smartwaste 堆疊，使用本次的 `cloud/stack.json`。新版支援房間選擇、待辦同步、電量、充電與草坪卸貨紀錄。舊版可能忽略房間並派往預設位置。
-- 從 CloudFormation Outputs 取得 ApiUrl 與 ClientId，替換下方值。在 iot_final_project 目錄啟動 Flutter，使用現有 Cognito 帳號登入。省略 API_URL 會進入獨立的離線版，無法派車到 AWS。
+- 在 Windows 雙擊 `iot_final_project/run-aws.bat`，或在 iot_final_project 目錄執行下方指令。Chrome 開啟後使用現有 Cognito 帳號登入。換堆疊時依 CloudFormation Outputs 更新 `aws-demo.json` 的 API_URL 與 CLIENT_ID。請勿將密碼或私鑰寫入該檔。直接執行 `flutter run` 仍會進入獨立的離線版。
 
 ~~~powershell
-flutter run -d chrome --web-port=5050 --dart-define=API_URL=https://你的ApiUrl主機 --dart-define=CLIENT_ID=你的ClientId --dart-define=AWS_REGION=ap-southeast-2
+flutter run -d chrome --web-port=5050 --dart-define-from-file=aws-demo.json
 ~~~
 
 - 依第 4、5 節啟動車與桶。App 先選實體桶，再選本趟的樓層房間並確認。每趟前往一間房，再到草坪大桶卸貨。可安排另一桶排隊，只有尚未指派的待辦可取消。滿 95% 的桶會由雲端自動排程，啟動 live.bat 前就應做好接料準備。
