@@ -11,6 +11,16 @@ python -m unittest discover -s alg_and_problem/testbed/tests -t . -v
 python -m alg_and_problem.testbed.runner
 ~~~
 
+權重敏感度與圖表另外使用 Matplotlib；先執行預設 benchmark，再執行：
+
+~~~bash
+python -m alg_and_problem.testbed.weight_study
+python -m alg_and_problem.testbed.make_analysis
+python -m alg_and_problem.create_briefing
+~~~
+
+完整解讀見 [數據分析](../data_analysis.md)，投影片是 [PDF 簡報](../route_optimization_briefing.pdf)。
+
 預設評測 $V\in\{10,50,100\}$、種子 11／23／47、每個「演算法 × 實例」**3 秒**。結果存到 [results/baseline.csv](results/baseline.csv)。也可以指定一個較小的試跑：
 
 ~~~bash
@@ -73,5 +83,7 @@ runner 對每次程序施加**硬性的 3 秒 wall-clock timeout**，包含 Pyth
 - worker.py、runner.py：隔離執行、硬超時及 CSV 匯出。
 - tests/：生成規則、精確解、答案驗證與超時測試。
 - results/：目前電腦的評測資料與觀察。
+- weight_study.py：換權重重新求解並保存路線與績效。
+- make_analysis.py：交叉評分候選路線，產出圖表與權重比較 CSV。
 
 若未來改為真實建築，需要從同一條底層可行路徑估計每條邊的時間與能耗；若兩種指標各自用不同最短路計算，所得成本組合可能沒有實際路徑可執行。車輛載重對能耗的影響、電梯等待、電池限制與多次卸貨，都需先更新問題模型、生成規則及評分器，再比較演算法。
